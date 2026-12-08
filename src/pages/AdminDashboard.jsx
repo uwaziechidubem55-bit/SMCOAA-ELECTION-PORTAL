@@ -176,8 +176,6 @@ export default function AdminDashboard() {
   const [candidates, setCandidates] = useState([]);
   const [name, setName] = useState('');
   const [position, setPosition] = useState('');
-  const [dept, setDept] = useState('');
-  const [manifesto, setManifesto] = useState('');
   const [photo, setPhoto] = useState(null);
   const [photoPreview, setPhotoPreview] = useState('');
   const [editingCandidate, setEditingCandidate] = useState(null);
@@ -668,14 +666,15 @@ export default function AdminDashboard() {
   };
 
   const handleSaveCandidate = async () => {
-    if (!name || !position || !dept) { alert('Name, position and dept required'); return; }
+    if (!name.trim() || !position.trim()) { alert('Name and position are required.'); return; }
+    if (!editingCandidate && !photo) { alert('A candidate photo is required.'); return; }
     if (photo && (!ALLOWED_PHOTO_TYPES.includes(photo.type) || photo.size > MAX_PHOTO_KB * 1024)) {
       alert(`Photo must be JPG/JPEG and under ${MAX_PHOTO_KB}KB (passport photo size).`);
       return;
     }
     try {
       if (editingCandidate) {
-        await adminApi('saveCandidate', { id: editingCandidate.id, data: { name, position, dept, manifesto } });
+        await adminApi('saveCandidate', { id: editingCandidate.id, data: { name: name.trim(), position: position.trim() } });
         // Upload photo if a new one was selected (Cloudinary — signature from /api/upload)
         if (photo) {
           const photoURL = await uploadPhotoToCloudinary(photo);
@@ -689,10 +688,10 @@ export default function AdminDashboard() {
           photoURL = await uploadPhotoToCloudinary(photo);
         }
         await adminApi('saveCandidate', {
-          data: { name, position, dept, votes: 0, photo: photoURL, photoURL, manifesto }
+          data: { name: name.trim(), position: position.trim(), votes: 0, photo: photoURL, photoURL }
         });
       }
-      setName(''); setPosition(''); setDept(''); setManifesto('');
+      setName(''); setPosition('');
       setPhoto(null); setPhotoPreview(''); setOversizedFile(null); setEditingCandidate(null);
       loadAllData();
     } catch (e) { alert('Error: ' + e.message); }
@@ -700,8 +699,7 @@ export default function AdminDashboard() {
 
   const handleEditCandidate = (c) => {
     setEditingCandidate(c);
-    setName(c.name); setPosition(c.position); setDept(c.dept);
-    setManifesto(c.manifesto || '');
+    setName(c.name); setPosition(c.position);
     setPhotoPreview(c.photo || '');
     setPhoto(null);
     setOversizedFile(null);
@@ -1176,12 +1174,11 @@ export default function AdminDashboard() {
               <span style={{ fontSize: '12px', color: '#888' }}>{candidates.length} total candidates</span>
             </div>
             <div style={{ background: '#f8fafc', padding: '20px', borderRadius: '8px', marginBottom: '20px' }}>
-              <h3 style={{ margin: '0 0 12px 0', color: '#341D61' }}>{editingCandidate ? '✏️ Edit Candidate (Add photo & manifesto)' : '➕ Add Candidate Manually'}</h3>
-              <input placeholder="Full Name" value={name} onChange={e => setName(e.target.value)} style={inputStyle} />
-              <input placeholder="Position" value={position} onChange={e => setPosition(e.target.value)} style={inputStyle} />
-              <input placeholder="Department" value={dept} onChange={e => setDept(e.target.value)} style={inputStyle} />
-              <textarea placeholder="Candidate manifesto (optional)" value={manifesto} onChange={e => setManifesto(e.target.value)} style={{...inputStyle, minHeight: '80px'}} />
-          <label style={labelStyle}>Candidate Photo (JPG/JPEG, max 500KB):</label>
+              <h3 style={{ margin: '0 0 12px 0', color: '#341D61' }}>{editingCandidate ? '✏️ Edit Candidate' : '➕ Add Candidate Manually'}</h3>
+              <p style={{ margin: '0 0 12px', color: '#625b6d', fontSize: 13 }}>Name, position, and a JPG/JPEG photo are required for new candidates.</p>
+              <input aria-label="Candidate name" placeholder="Full Name" value={name} onChange={e => setName(e.target.value)} style={inputStyle} />
+              <input aria-label="Candidate position" placeholder="Position" value={position} onChange={e => setPosition(e.target.value)} style={inputStyle} />
+          <label style={labelStyle}>Candidate Photo (required for new candidates; JPG/JPEG, max 500KB):</label>
               <input
                 type="file"
                 accept=".jpg,.jpeg,image/jpeg"
@@ -1234,7 +1231,7 @@ export default function AdminDashboard() {
               )}
               <div style={{ display: 'flex', gap: '12px', marginTop: '8px' }}>
                 <button onClick={handleSaveCandidate} style={btnSuccess}>{editingCandidate ? '✏️ Update' : '➕ Add'}</button>
-                {editingCandidate && <button onClick={() => { setEditingCandidate(null); setName(''); setPosition(''); setDept(''); setManifesto(''); setPhoto(null); setPhotoPreview(''); setOversizedFile(null); }} style={btnDanger}>Cancel</button>}
+                {editingCandidate && <button onClick={() => { setEditingCandidate(null); setName(''); setPosition(''); setPhoto(null); setPhotoPreview(''); setOversizedFile(null); }} style={btnDanger}>Cancel</button>}
               </div>
             </div>
             {candidates.length === 0 ? <p style={{ color: '#999', textAlign: 'center' }}>No candidates yet</p> : (
