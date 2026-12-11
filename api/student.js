@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { withApiSafety } from './_http.js';
 // SMCOAA voter API — Firestore-backed voter login, presence and election status.
 import { getAdminDb } from './_admin.js';
@@ -6,54 +7,46 @@ import { clientIp, consumeRateLimit, waitText } from './_ratelimit.js';
 import { getElectionStatus } from './_election.js';
 import { consumePresenceRateLimit, isSupabaseConfigured, upsertPresence } from './_supabase.js';
 import { signToken, verifyToken } from './_session.js';
-import { isEligibleMember, parseLogin, memberDocId, normalisePhone, normaliseSn, publicMember } from '../src/utils/memberHelpers.js';
+import { isEligibleMember, parseLogin, normalisePhone, publicMember } from '../src/utils/memberHelpers.js';
 
-const VOTER_LOGIN_PER_SET_LIMITS = [{ limit: 5, windowSec: 15 * 60 }];
+const VOTER_LOGIN_PER_PHONE_LIMITS = [{ limit: 5, windowSec: 15 * 60 }];
 const VOTER_LOGIN_PER_IP_LIMITS = [{ limit: 50, windowSec: 15 * 60 }];
 
 async function login(req, res) {
-  const { sn: rawSn, phoneNumber: rawPhone } = req.body || {};
-  const credentials = parseLogin(rawSn, rawPhone);
+  const credentials = parseLogin(req.body?.phoneNumber);
   const db = getAdminDb();
   const ip = clientIp(req);
-  const snScope = credentials?.sn ?? String(rawSn || '').slice(0, 32);
-  const [ipGate, snGate] = await Promise.all([
+  const phoneHash = credentials ? createHmac('sha256', process.env.SERVER_SESSION_SECRET || 'unconfigured').update(credentials.phone).digest('hex') : 'invalid';
+  const [ipGate, phoneGate] = await Promise.all([
     consumeRateLimit(db, { scope: 'voter-login-ip', who: ip, rules: VOTER_LOGIN_PER_IP_LIMITS }),
-    consumeRateLimit(db, { scope: 'voter-login-sn', who: `${ip}|${snScope}`, rules: VOTER_LOGIN_PER_SET_LIMITS }),
+    consumeRateLimit(db, { scope: 'voter-login-phone', who: `${ip}|${phoneHash}`, rules: VOTER_LOGIN_PER_PHONE_LIMITS }),
   ]);
-  const gate = !ipGate.ok ? ipGate : snGate;
-  if (!gate.ok) {
-    return res.status(429).json({
-      success: false,
-      message: `Too many attempts. Please wait ${waitText(gate.retryAfterSec)} and try again.`,
-    });
-  }
+  const gate = !ipGate.ok ? ipGate : phoneGate;
+  if (!gate.ok) return res.status(429).json({ success: false, message: `Too many attempts. Please wait ${waitText(gate.retryAfterSec)} and try again.` });
   if (!credentials) {
     await writeAudit({ db, actor: 'voter-login', action: 'VOTER_LOGIN_FAILED', details: { reason: 'invalid_format' } });
-    return res.status(400).json({ success: false, message: 'Enter your S/N and registered phone number.' });
+    return res.status(400).json({ success: false, message: 'Enter the phone number registered on the voter roll.' });
   }
 
-  const id = memberDocId(credentials.sn);
-  const snap = await db.doc(`members/${id}`).get();
-  const member = snap.exists ? (snap.data() || {}) : null;
-  const submittedPhone = normalisePhone(credentials.phone);
-  const registeredPhone = normalisePhone(member?.phoneNumber);
-  if (!member || Number(member.sn) !== credentials.sn || !isEligibleMember(member) || !submittedPhone || submittedPhone !== registeredPhone) {
-    await writeAudit({ db, actor: String(credentials.sn), action: 'VOTER_LOGIN_FAILED', details: { reason: 'inactive_or_mismatch' } });
-    return res.status(403).json({
-      success: false,
-      code: 'VOTER_NOT_ACTIVE',
-      message: 'This S/N is not active. Please contact the Election Officer.',
-    });
+  const matches = await db.collection('members').where('phoneNumber', '==', credentials.phone).get();
+  // A phone number must resolve to exactly one register entry. Shared/duplicate
+  // numbers fail closed rather than risking a ballot being attached incorrectly.
+  if (matches.size !== 1) {
+    await writeAudit({ db, actor: `phone:${phoneHash.slice(0, 16)}`, action: 'VOTER_LOGIN_FAILED', details: { reason: matches.size > 1 ? 'ambiguous_phone' : 'not_found' } });
+    return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This phone number is not active for voting. Please contact the Election Officer.' });
+  }
+  const record = matches.docs[0];
+  const member = record.data() || {};
+  if (!isEligibleMember(member) || normalisePhone(member.phoneNumber) !== credentials.phone) {
+    await writeAudit({ db, actor: record.id, action: 'VOTER_LOGIN_FAILED', details: { reason: 'inactive' } });
+    return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This phone number is not active for voting. Please contact the Election Officer.' });
   }
 
   const sessionSecret = process.env.SERVER_SESSION_SECRET || '';
-  if (sessionSecret.length < 32) {
-    return res.status(500).json({ success: false, message: 'Voter access is temporarily unavailable. Please contact the Election Officer.' });
-  }
+  if (sessionSecret.length < 32) return res.status(500).json({ success: false, message: 'Voter access is temporarily unavailable. Please contact the Election Officer.' });
   const now = Math.floor(Date.now() / 1000);
-  const accessToken = signToken({ role: 'voter', sn: credentials.sn, iat: now, exp: now + 8 * 60 * 60 }, sessionSecret);
-  await writeAudit({ db, actor: String(credentials.sn), action: 'VOTER_LOGIN', details: { sn: credentials.sn } });
+  const accessToken = signToken({ role: 'voter', memberId: record.id, iat: now, exp: now + 8 * 60 * 60 }, sessionSecret);
+  await writeAudit({ db, actor: record.id, action: 'VOTER_LOGIN', details: { sn: Number(member.sn) || null } });
   return res.status(200).json({ success: true, member: publicMember(member, accessToken) });
 }
 
@@ -61,13 +54,11 @@ async function verifyVoterSession(req, res) {
   const authorization = req.headers.authorization || '';
   const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
   const session = verifyToken(token, process.env.SERVER_SESSION_SECRET || '');
-  const sn = session?.role === 'voter' ? normaliseSn(session.sn) : null;
-  if (sn === null) return res.status(401).json({ success: false, message: 'Your voter session expired. Please sign in again.' });
-  const snap = await getAdminDb().doc(`members/${memberDocId(sn)}`).get();
+  const memberId = typeof session?.memberId === 'string' && /^[a-zA-Z0-9_-]{1,150}$/.test(session.memberId) ? session.memberId : '';
+  if (session?.role !== 'voter' || !memberId) return res.status(401).json({ success: false, message: 'Your voter session expired. Please sign in again.' });
+  const snap = await getAdminDb().doc(`members/${memberId}`).get();
   const member = snap.exists ? (snap.data() || {}) : null;
-  if (!member || Number(member.sn) !== sn || !isEligibleMember(member)) {
-    return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This S/N is not active. Please contact the Election Officer.' });
-  }
+  if (!member || !isEligibleMember(member)) return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This phone number is not active for voting. Please contact the Election Officer.' });
   return res.status(200).json({ success: true, member: publicMember(member, token) });
 }
 
@@ -89,7 +80,7 @@ async function publicBallotData(req, res) {
   ]);
   const candidates = candidateSnap.docs.map((d) => {
     const data = d.data();
-    return { id: d.id, name: data.name || '', position: data.position || '', photoURL: data.photoURL || '', votes: Number(data.votes) || 0 };
+    return { id: d.id, name: data.name || '', position: data.position || '', photoURL: data.photoURL || '', votes: Number(data.votes) || 0, steppedDown: Boolean(data.steppedDown) };
   });
   const raw = { ...(electionSnap.exists ? electionSnap.data() : {}), ...(mainSnap.exists ? mainSnap.data() : {}) };
   const settings = {};
@@ -129,9 +120,9 @@ async function presence(req, res) {
     const authorization = req.headers.authorization || '';
     const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
     const session = verifyToken(token, process.env.SERVER_SESSION_SECRET || '');
-    const sessionSn = session?.role === 'voter' ? normaliseSn(session.sn) : null;
-    if (sessionSn === null) safeRole = 'visitor';
-    else safeMemberId = String(sessionSn);
+    const sessionMemberId = session?.role === 'voter' && typeof session.memberId === 'string' && /^[a-zA-Z0-9_-]{1,150}$/.test(session.memberId) ? session.memberId : '';
+    if (!sessionMemberId) safeRole = 'visitor';
+    else safeMemberId = sessionMemberId;
   }
   if (isSupabaseConfigured()) {
     await upsertPresence({

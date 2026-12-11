@@ -102,6 +102,18 @@ async function handler(req, res) {
         else await db.collection('candidates').add(data);
         return res.json({ success: true });
       }
+      case 'setCandidateSteppedDown': {
+        const id = typeof payload.id === 'string' ? payload.id : '';
+        const steppedDown = payload.steppedDown === true;
+        if (!id || id.length > 200 || id.includes('/')) return res.status(400).json({ success: false, message: 'A valid candidate ID is required.' });
+        const ref = db.doc(`candidates/${id}`);
+        const snap = await ref.get();
+        if (!snap.exists) return res.status(404).json({ success: false, message: 'Candidate not found.' });
+        await ref.set({ steppedDown, steppedDownAt: steppedDown ? new Date().toISOString() : null }, { merge: true });
+        try { await writeAudit({ db, actor: 'admin', action: steppedDown ? 'CANDIDATE_STEPPED_DOWN' : 'CANDIDATE_REINSTATED', details: { candidateId: id, name: String(snap.data()?.name || '').slice(0, 120) } }); }
+        catch (error) { console.warn('Candidate status audit skipped:', error.message); }
+        return res.json({ success: true, id, steppedDown });
+      }
       case 'deleteCandidate': {
         if (!payload.id) return res.status(400).json({ success: false, message: 'id required' });
         await db.doc(`candidates/${payload.id}`).delete();
@@ -453,7 +465,7 @@ async function handler(req, res) {
           const snap = await query.orderBy('at', 'desc').limit(limit).get();
           rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         }
-        const ids = [...new Set(rows.map(r => String(r.actor || '')).filter(id => /^\d{1,3}$/.test(id)))];
+        const ids = [...new Set(rows.map(r => String(r.actor || '')).filter(id => /^[a-zA-Z0-9_-]{1,150}$/.test(id)))];
         const found = await Promise.all(ids.map(id => db.doc(`members/${id}`).get()));
         const members = new Map();
         found.forEach((record, i) => { if (record.exists) members.set(ids[i], record.data() || {}); });

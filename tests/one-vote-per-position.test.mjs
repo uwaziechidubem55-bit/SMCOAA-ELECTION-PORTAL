@@ -43,7 +43,7 @@ function makeRes() {
 async function post(body, sn = 1) {
   const res = makeRes();
   const now = Math.floor(Date.now() / 1000);
-  const voterToken = signToken({ role: 'voter', sn, iat: now, exp: now + 3600 }, process.env.SERVER_SESSION_SECRET);
+  const voterToken = signToken({ role: 'voter', memberId: String(sn), iat: now, exp: now + 3600 }, process.env.SERVER_SESSION_SECRET);
   await voteHandler({ method: 'POST', query: {}, body, headers: { 'x-real-ip': '10.0.0.1', authorization: `Bearer ${voterToken}` } }, res);
   return res;
 }

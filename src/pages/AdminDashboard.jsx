@@ -142,7 +142,7 @@ const generateAutoReply = (msg) => {
   const text = String(msg.message || '').toLowerCase();
   const header = `Thank you for contacting the St. Michael's College, Oleh Alumni Association Election Portal.\n\n`;
   if (/vote|election|ballot|cast/i.test(text)) {
-    return `${header}Eligible voters sign in with their S/N and registered phone number. They may select one candidate in each position and submit their ballot during the scheduled election period.\n\nThe portal records and tallies votes by position.`;
+    return `${header}Eligible voters sign in using the phone number registered on the eligibility list. They may select one candidate in each position and submit their ballot during the scheduled election period.\n\nThe portal records and tallies votes by position.`;
   }
   if (/login|password|s\/n|serial|set of/i.test(text)) {
     return `${header}Enter your S/N and the phone number registered on the voter roll. Only members marked YES in Eligible Voters can sign in. If your S/N is inactive, contact the Election Officer.`;
@@ -475,7 +475,7 @@ export default function AdminDashboard() {
       const result = await adminApi('previewMemberImport', { csvText });
       setRosterCsv(csvText);
       setRosterPreview(result.preview);
-      setRosterMessage({ type: 'success', text: `Validated ${result.preview.total} rows: ${result.preview.eligible} explicitly eligible and ${result.preview.inactive} held inactive. ${result.preview.toCreate} new S/N records will be added; ${result.preview.alreadyPresent} existing S/Ns will be skipped.` });
+      setRosterMessage({ type: 'success', text: `Validated ${result.preview.total} rows: ${result.preview.eligible} explicitly eligible and ${result.preview.inactive} held inactive. ${result.preview.toCreate} new records will be created; ${result.preview.alreadyPresent} existing records will have register fields refreshed while vote state is preserved. ${result.preview.ambiguousPhones} repeated phone value(s) need attention.` });
     } catch (error) {
       setRosterMessage({ type: 'error', text: error.message || 'CSV validation failed. No records were written.' });
     }
@@ -483,13 +483,13 @@ export default function AdminDashboard() {
 
   const importRosterCsv = async () => {
     if (!rosterCsv || !rosterPreview || rosterBusy) return;
-    const confirmed = window.confirm(`Add ${rosterPreview.toCreate} new voter record(s)? Only rows marked YES will be active. Blank/void S/N rows are ignored. Existing records and vote states will not be changed.`);
+    const confirmed = window.confirm(`Import ${rosterPreview.total} register row(s)? Only rows marked YES will be active. Existing vote state and ballot data will be preserved. A repeated phone number cannot be used to sign in until the register is corrected.`);
     if (!confirmed) return;
     setRosterBusy(true);
     setRosterMessage({ type: '', text: '' });
     try {
       const result = await adminApi('importMemberCsv', { csvText: rosterCsv });
-      setRosterMessage({ type: 'success', text: `Import complete: ${result.created} added; ${result.alreadyPresent} existing S/N records skipped. Existing records and vote states were preserved.` });
+      setRosterMessage({ type: 'success', text: `Import complete: ${result.created} new and ${result.updated} existing records updated. Existing vote state and ballot data were preserved.` });
       setRosterCsv('');
       setRosterPreview(null);
       const input = document.getElementById('member-roster-csv');
@@ -697,6 +697,18 @@ export default function AdminDashboard() {
     if (!window.confirm('Delete?')) return;
     try { await adminApi('deleteCandidate', { id }); loadAllData(); }
     catch (e) { alert('Error: ' + e.message); }
+  };
+
+  const handleCandidateStepDown = async (candidate) => {
+    const steppedDown = !candidate.steppedDown;
+    const prompt = steppedDown
+      ? `Mark ${candidate.name} as stepped down? They will remain visible on the ballot with a STEPPED DOWN label, but voters cannot select them.`
+      : `Restore ${candidate.name} to the active ballot?`;
+    if (!window.confirm(prompt)) return;
+    try {
+      await adminApi('setCandidateSteppedDown', { id: candidate.id, steppedDown });
+      await loadAllData(false);
+    } catch (e) { alert('Could not update candidate status: ' + e.message); }
   };
 
   const handleGenerateResults = async () => {
@@ -1007,16 +1019,16 @@ export default function AdminDashboard() {
           <div style={cardStyle}>
             <h2 style={{ color: '#341D61', marginBottom: 8 }}>📥 Voter Roll Import</h2>
             <p style={{ color: '#555', lineHeight: 1.55 }}>
-              Import the current eligibility register through this admin-only server API. Imports are add-only: existing S/N records are skipped and never overwritten or deleted; existing <code>hasVoted</code> state is preserved. Only rows marked <code>YES</code> in Eligible Voters are activated. Blank/void S/N rows are ignored; rows without an S/N cannot be imported.
+              Import the current eligibility register through this admin-only server API. S/N is optional; members without one can sign in using their registered phone number. Only rows marked <code>YES</code> in Eligible Voters are activated. Blank rows and serial-only void rows are ignored. Register fields are refreshed on import, while existing vote state and ballot metadata are preserved.
             </p>
             <div style={{ border: '1px solid #e5e1ec', borderRadius: 10, padding: 14 }}>
               <strong style={{ color: '#341D61' }}>Import the eligibility register CSV</strong>
-              <p style={{ margin: '6px 0 12px', color: '#5b5663', fontSize: 14 }}>Required headers: <code>S/N,Member Name,Phone Number</code>. Optional register fields: <code>Registration Date,Payment of Dues,Eligible Voters</code>. Only explicit YES rows are active; other statuses remain inactive for review. Maximum 1,000 rows and 1 MB per import.</p>
-              <a href={`data:text/csv;charset=utf-8,${encodeURIComponent('S/N,Member Name,Phone Number,Registration Date,Payment of Dues,Eligible Voters\n1,Example Member,08000000000,10/11/2026,YES,YES\n')}`} download="SMCOAA-voter-register-template.csv" style={{ color: '#341D61', fontWeight: 700 }}>Download CSV template</a>
+              <p style={{ margin: '6px 0 12px', color: '#5b5663', fontSize: 14 }}>Required headers: <code>Member Name,Phone Number</code>. Optional: <code>S/N</code> and register fields: <code>Registration Date,Payment of Dues,Eligible Voters</code>. Only explicit YES rows are active; other statuses remain inactive for review. Maximum 1,000 rows and 1 MB per import.</p>
+              <a href={`data:text/csv;charset=utf-8,${encodeURIComponent('S/N,Member Name,Phone Number,Registration Date,Payment of Dues,Eligible Voters\n1,Example Numbered Member,08000000001,10/11/2026,YES,YES\n,Example Member Without S/N,08000000002,10/11/2026,YES,YES\n')}`} download="SMCOAA-voter-register-template.csv" style={{ color: '#341D61', fontWeight: 700 }}>Download CSV template</a>
               <label htmlFor="member-roster-csv" style={{ display: 'block', marginTop: 14, marginBottom: 8, fontWeight: 700, color: '#332b3e' }}>Choose a member CSV file</label>
               <input id="member-roster-csv" type="file" accept=".csv,text/csv" disabled={rosterBusy} onChange={e => previewRosterCsv(e.target.files?.[0])} />
-              {rosterPreview && <p style={{ color: '#332b3e', margin: '12px 0' }}>Preview: {rosterPreview.total} valid row(s); {rosterPreview.eligible} active by explicit YES; {rosterPreview.inactive} inactive; {rosterPreview.toCreate} new; {rosterPreview.alreadyPresent} existing S/Ns will be skipped.</p>}
-              <button onClick={importRosterCsv} disabled={rosterBusy || !rosterPreview || rosterPreview.toCreate < 1} style={{ ...btnPrimary, marginTop: 12, opacity: rosterBusy || !rosterPreview || rosterPreview.toCreate < 1 ? 0.55 : 1 }}>{rosterBusy ? 'Working…' : 'Confirm and add new members'}</button>
+              {rosterPreview && <p style={{ color: '#332b3e', margin: '12px 0' }}>Preview: {rosterPreview.total} valid row(s); {rosterPreview.eligible} active by explicit YES; {rosterPreview.inactive} inactive; {rosterPreview.toCreate} new; {rosterPreview.alreadyPresent} existing records refreshed; {rosterPreview.ambiguousPhones} repeated phone value(s).</p>}
+              <button onClick={importRosterCsv} disabled={rosterBusy || !rosterPreview || rosterPreview.total < 1} style={{ ...btnPrimary, marginTop: 12, opacity: rosterBusy || !rosterPreview || rosterPreview.total < 1 ? 0.55 : 1 }}>{rosterBusy ? 'Working…' : 'Confirm and import register'}</button>
             </div>
             {rosterMessage.text && <div role="status" style={{ marginTop: 14, padding: 12, borderRadius: 8, background: rosterMessage.type === 'error' ? '#fee2e2' : '#ecfdf3', color: rosterMessage.type === 'error' ? '#b91c1c' : '#166534', fontWeight: 700 }}>{rosterMessage.text}</div>}
             <p style={{ color: '#6b6472', fontSize: 13, marginTop: 16 }}>Firestore remains deny-all for browser clients. The server validates every row and writes through Firebase Admin; members are not loaded into the browser bundle.</p>
@@ -1229,7 +1241,8 @@ export default function AdminDashboard() {
                       <th style={{ padding: '12px', textAlign: 'left' }}>Name</th>
                       <th style={{ padding: '12px', textAlign: 'left' }}>Position</th>
                       <th style={{ padding: '12px', textAlign: 'center' }}>Votes</th>
-                                            <th style={{ padding: '12px', textAlign: 'center' }}>Photo</th>
+                      <th style={{ padding: '12px', textAlign: 'center' }}>Status</th>
+                      <th style={{ padding: '12px', textAlign: 'center' }}>Photo</th>
                       <th style={{ padding: '12px', textAlign: 'center' }}>Action</th>
                     </tr>
                   </thead>
@@ -1241,6 +1254,9 @@ export default function AdminDashboard() {
                         <td style={{ padding: '12px', color: '#666' }}>{c.position}</td>
                         <td style={{ padding: '12px', textAlign: 'center' }}>{c.votes || 0}</td>
                         <td style={{ padding: '12px', textAlign: 'center' }}>
+                          {c.steppedDown ? <span style={{ display: 'inline-block', background: '#fee2e2', color: '#991b1b', borderRadius: 999, padding: '4px 10px', fontSize: 12, fontWeight: 800 }}>STEPPED DOWN</span> : <span style={{ color: '#166534', fontWeight: 700 }}>Active</span>}
+                        </td>
+                        <td style={{ padding: '12px', textAlign: 'center' }}>
                           {c.photo ? (
                             <img src={c.photo} alt="" style={{ width: '32px', height: '32px', borderRadius: '50%', objectFit: 'cover' }} />
                           ) : (
@@ -1249,6 +1265,7 @@ export default function AdminDashboard() {
                         </td>
                         <td style={{ padding: '12px', textAlign: 'center' }}>
                           <button onClick={() => handleEditCandidate(c)} style={{ padding: '6px 14px', background: '#50347B', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', marginRight: '8px', fontSize: '13px' }}>Edit</button>
+                          <button onClick={() => handleCandidateStepDown(c)} style={{ padding: '6px 10px', background: c.steppedDown ? '#166534' : '#b45309', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', marginRight: '8px', fontSize: '12px' }}>{c.steppedDown ? 'Restore' : 'Step Down'}</button>
                           <button onClick={() => handleDeleteCandidate(c.id)} style={{ padding: '6px 14px', background: '#dc2626', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '13px' }}>Del</button>
                         </td>
                       </tr>

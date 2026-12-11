@@ -1,11 +1,10 @@
-// Voter identity uses the register's serial number. Phone is checked only on
-// the server against the private Firestore member record; it is never returned.
-
+// Voter identity uses the privately held register phone number. Phone data is
+// normalized and matched only on the server; it is never returned to browsers.
 export const MEMBER_FIELDS = ['sn', 'name', 'phoneNumber', 'registrationDate', 'duesPaid', 'eligibilityStatus'];
 export const ELIGIBLE_STATUS = 'YES';
 
 export function normaliseSn(input) {
-  if (input === null || input === undefined) return null;
+  if (input === null || input === undefined || String(input).trim() === '') return null;
   const value = String(input).trim();
   if (!/^\d{1,3}$/.test(value)) return null;
   const number = Number(value);
@@ -16,17 +15,18 @@ export function normalisePhone(input) {
   if (input === null || input === undefined) return '';
   const raw = String(input).trim();
   if (!raw || raw.length > 24) return '';
-  const digits = raw.replace(/\D/g, '');
+  let digits = raw.replace(/\D/g, '');
+  // Treat Nigerian local 0-prefix and +234 formats as the same number.
+  if (digits.startsWith('234') && digits.length === 13) digits = `0${digits.slice(3)}`;
   return digits.length >= 10 && digits.length <= 15 ? digits : '';
 }
 
-export function parseLogin(snInput, phoneInput) {
-  const sn = normaliseSn(snInput);
+export function parseLogin(phoneInput) {
   const phone = normalisePhone(phoneInput);
-  if (sn === null || !phone) return null;
-  return { sn, phone };
+  return phone ? { phone } : null;
 }
 
+// Serial-number document IDs are retained for existing numbered records.
 export function memberDocId(input) {
   const sn = typeof input === 'object' && input !== null ? input.sn : input;
   const normalized = normaliseSn(sn);
@@ -35,17 +35,17 @@ export function memberDocId(input) {
 
 export function isEligibleMember(member) {
   return String(member?.eligibilityStatus || '').trim().toUpperCase() === ELIGIBLE_STATUS
-    && normaliseSn(member?.sn) !== null
     && Boolean(String(member?.name || '').trim())
     && Boolean(normalisePhone(member?.phoneNumber));
 }
 
 export function publicMember(member, accessToken) {
   if (!member) return null;
-  // Deliberately omit phone number and dues/registration details from browser data.
+  // Deliberately omit phone number and register details from browser data.
+  const sn = normaliseSn(member.sn);
   return {
     name: String(member.name || ''),
-    sn: Number(member.sn),
+    ...(sn !== null ? { sn } : {}),
     hasVoted: Boolean(member.hasVoted),
     accessToken,
   };

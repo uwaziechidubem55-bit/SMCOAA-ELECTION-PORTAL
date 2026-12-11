@@ -63,7 +63,7 @@ export default function StudentDashboard() {
         const currentStudent = { ...savedStudent, ...liveData.member };
         setStudent(currentStudent);
         setHasVoted(Boolean(currentStudent.hasVoted));
-        const votedKey = `smcoaa_voted_${currentStudent.sn}`;
+        const votedKey = `smcoaa_voted_${currentStudent.sn ?? currentStudent.name}`;
         if (currentStudent.hasVoted) localStorage.setItem(votedKey, 'true');
         else localStorage.removeItem(votedKey);
 
@@ -255,7 +255,11 @@ export default function StudentDashboard() {
   const handleSelectCandidate = (positionName, candidateId) => {
     if (!isVotingOpen) { alert('Voting is not open.'); return; }
     if (selectedCandidates[positionName]) {
-      return; // Locked: selection cannot be changed
+      const previous = candidates.find(candidate => candidate.id === selectedCandidates[positionName]);
+      if (previous?.steppedDown) {
+        setSelectedCandidates(prev => ({ ...prev, [positionName]: candidateId }));
+      }
+      return; // Choice stays locked unless its candidate steps down.
     }
     setSelectedCandidates(prev => ({
       ...prev,
@@ -284,7 +288,7 @@ export default function StudentDashboard() {
 
       // 409 = already voted (server-side truth) — sync local state and stop
       if (res.status === 409) {
-        localStorage.setItem(`smcoaa_voted_${student.sn}`, 'true');
+        localStorage.setItem(`smcoaa_voted_${student.sn ?? student.name}`, 'true');
         const saved = JSON.parse(localStorage.getItem('smcoaa_voterSession') || '{}');
         saved.hasVoted = true;
         localStorage.setItem('smcoaa_voterSession', JSON.stringify(saved));
@@ -319,7 +323,7 @@ export default function StudentDashboard() {
       );
       setCandidates(updated);
 
-      localStorage.setItem(`smcoaa_voted_${student.sn}`, 'true');
+      localStorage.setItem(`smcoaa_voted_${student.sn ?? student.name}`, 'true');
       const saved = JSON.parse(localStorage.getItem('smcoaa_voterSession') || '{}');
       saved.hasVoted = true;
       localStorage.setItem('smcoaa_voterSession', JSON.stringify(saved));
@@ -590,7 +594,7 @@ export default function StudentDashboard() {
           })()}
           <hr style={{ width: '80px', borderColor: '#341D61', margin: '20px auto' }} />
           <p style={{ fontSize: '18px', color: '#21143D' }}>Welcome, {student.name}</p>
-          <p style={{ color: '#6b6472', marginTop: '8px' }}>{`S/N ${student.sn}`}</p>
+          <p style={{ color: '#6b6472', marginTop: '8px' }}>{student.sn ? `S/N ${student.sn}` : 'Verified member'}</p>
           {showSchedule && scheduleDate && (
             <p style={{ color: '#64748b', marginTop: '16px' }}>Scheduled: {scheduleDate} at {scheduleTime || 'TBA'}</p>
           )}
@@ -618,7 +622,7 @@ export default function StudentDashboard() {
 
       {/* Student Info */}
       <div style={{ textAlign: 'center', padding: '20px 16px 8px', color: '#21143D', fontSize: '16px' }}>
-        Welcome, <strong>{student.name}</strong> — {`S/N ${student.sn}`}
+        Welcome, <strong>{student.name}</strong> — {student.sn ? `S/N ${student.sn}` : 'Verified member'}
       </div>
 
       {/* Info Bar */}
@@ -638,7 +642,7 @@ export default function StudentDashboard() {
               {positions.map((section) => {
                 const leader = [...section.candidates].sort((a, b) => (Number(b.votes) || 0) - (Number(a.votes) || 0))[0];
                 if (!leader) return null;
-                const unopposed = section.candidates.length === 1;
+                const unopposed = section.candidates.filter(item => !item.steppedDown).length === 1;
                 const total = section.candidates.reduce((sum, item) => sum + (Number(item.votes) || 0), 0);
                 const percent = unopposed ? 100 : (total > 0 ? Math.round(((Number(leader.votes) || 0) / total) * 100) : 0);
                 return <article key={section.key} style={{ background: '#fff', color: '#21143D', border: '1px solid #e5e1ec', borderRadius: 14, padding: 18 }}>
@@ -660,7 +664,8 @@ export default function StudentDashboard() {
             {positions.map(section => {
               const pos = section.key;
               const posCandidates = section.candidates;
-              const isUnopposed = posCandidates.length === 1;
+              const activePosCandidates = posCandidates.filter(candidate => !candidate.steppedDown);
+              const isUnopposed = activePosCandidates.length === 1;
               const posPctMap = buildPositionPercentages(posCandidates);
               const posTotalVotes = posCandidates.reduce((s, c) => s + (c.votes || 0), 0);
 
@@ -704,7 +709,8 @@ export default function StudentDashboard() {
                 }}>
                   {posCandidates.map(c => {
                     const isSelected = selectedCandidates[pos] === c.id;
-                    const isPositionAlreadyChosen = Boolean(selectedCandidates[pos]);
+                    const existingChoice = posCandidates.find(candidate => candidate.id === selectedCandidates[pos]);
+                    const isPositionAlreadyChosen = Boolean(existingChoice && !existingChoice.steppedDown);
 
                     // ✅ Shows +1 preview vote for this user locally; other users only see real submitted votes
                     const displayedVotes = (c.votes || 0) + (isSelected ? 1 : 0);
@@ -749,7 +755,8 @@ export default function StudentDashboard() {
                           />
                         )}
 
-                        {/* Name — one line: "Chidubem Uwazie" */}
+                        {c.steppedDown && <div style={{ display: 'inline-block', margin: '0 auto 8px', padding: '5px 12px', borderRadius: 999, background: '#fee2e2', color: '#991b1b', fontSize: 12, fontWeight: 900, letterSpacing: 0.6 }}>STEPPED DOWN · NOT ELIGIBLE FOR VOTE</div>}
+                        {/* Name — one line: candidate name */}
                         <h3 style={nameStyle}>{c.name}</h3>
 
                         <div aria-label={`${displayedVotes} votes, ${pctText}`} style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 18, margin: '8px 0 16px', width: '100%', color: '#21143D', fontWeight: 700 }}>
@@ -760,10 +767,10 @@ export default function StudentDashboard() {
                         {/* Vote Button — locked if chosen or if another candidate in this position is chosen */}
                         <button
                           onClick={() => handleSelectCandidate(pos, c.id)}
-                          disabled={voting || isPositionAlreadyChosen}
+                          disabled={voting || isPositionAlreadyChosen || c.steppedDown}
                           style={{
                             ...voteBtnStyle,
-                            background: isSelected 
+                            background: c.steppedDown ? '#6b7280' : isSelected 
                               ? 'linear-gradient(135deg, #16a34a, #15803d)' 
                               : isPositionAlreadyChosen 
                                 ? '#1e293b' 
@@ -772,11 +779,11 @@ export default function StudentDashboard() {
                               ? '2px solid #4ade80' 
                               : '1px solid rgba(255,255,255,0.15)',
                             boxShadow: isSelected ? '0 4px 15px rgba(34,197,94,0.4)' : 'none',
-                            opacity: (!isSelected && isPositionAlreadyChosen) ? 0.35 : 1,
-                            cursor: (voting || isPositionAlreadyChosen) ? 'not-allowed' : 'pointer'
+                            opacity: c.steppedDown || (!isSelected && isPositionAlreadyChosen) ? 0.55 : 1,
+                            cursor: (voting || isPositionAlreadyChosen || c.steppedDown) ? 'not-allowed' : 'pointer'
                           }}
                         >
-                          {isSelected ? '✅ VOTED' : 'VOTE'}
+                          {c.steppedDown ? 'STEPPED DOWN' : isSelected ? '✅ SELECTED' : 'VOTE'}
                         </button>
                       </div>
                     );

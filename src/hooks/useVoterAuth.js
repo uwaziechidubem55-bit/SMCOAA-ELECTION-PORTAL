@@ -21,18 +21,18 @@ export default function useVoterAuth() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const login = async (sn, phoneNumber) => {
+  const login = async (phoneNumber) => {
     setLoading(true);
     setError('');
     try {
-      const data = await post('/api/student-login', { sn, phoneNumber });
+      const data = await post('/api/student-login', { phoneNumber });
       const member = data.member;
-      if (!member || !member.name || !member.sn || !member.accessToken) {
+      if (!member || !member.name || !member.accessToken) {
         throw new Error('The voter record could not be verified. Please contact the Election Officer.');
       }
       const session = {
         name: member.name,
-        sn: member.sn,
+        ...(member.sn !== undefined ? { sn: member.sn } : {}),
         hasVoted: Boolean(member.hasVoted),
         accessToken: member.accessToken,
       };

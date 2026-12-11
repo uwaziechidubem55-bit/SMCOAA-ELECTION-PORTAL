@@ -53,7 +53,7 @@ const superAdmin = (action, body = {}) => call(adminHandler, {
 });
 const voterToken = (sn = 1) => {
   const now = Math.floor(Date.now() / 1000);
-  return signToken({ role: 'voter', sn, iat: now, exp: now + 3600 }, process.env.SERVER_SESSION_SECRET);
+  return signToken({ role: 'voter', memberId: String(sn), iat: now, exp: now + 3600 }, process.env.SERVER_SESSION_SECRET);
 };
 const vote = (body, sn = 1) => call(voteHandler, { body, headers: { authorization: `Bearer ${voterToken(sn)}` } });
 
@@ -431,9 +431,9 @@ test('saving other main settings still works and is not disturbed', async () => 
 
 // ---------------------------------------------------------------------------
 // 7. Fixed-roll voter access and presence — no registration, names or PINs.
-test('voter login resolves the fixed member by set and S/N and records an audit entry', async () => {
+test('voter login accepts only the registered phone and records no phone in response or audit', async () => {
   seedPeople();
-  const response = await student('login', { sn: '1', phoneNumber: '08012345678' });
+  const response = await student('login', { phoneNumber: '08012345678' });
   assert.equal(response.statusCode, 200);
   assert.equal(response.headers['Cache-Control'], 'no-store, max-age=0');
   assert.equal(response.headers.Pragma, 'no-cache');
@@ -542,4 +542,45 @@ test('Super Admin login history contains voter roll fields, not matric or regist
   assert.equal(response.body.items[0].name, 'Ada Obi');
     assert.equal(response.body.items[0].sn, 1);
   assert.equal(response.body.items[0].matric, undefined);
+});
+
+test('phone-only login also accepts an eligible record with no S/N and keeps phone private', async () => {
+  db.seed('members/phone_test_voter', { name: 'Member Without Serial', phoneNumber: '08055550123', eligibilityStatus: 'YES', hasVoted: false });
+  const response = await student('login', { phoneNumber: '080-5555-0123' });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.body.member.name, 'Member Without Serial');
+  assert.equal(response.body.member.sn, undefined);
+  assert.equal(JSON.stringify(response.body).includes('08055550123'), false);
+  const verified = await call(studentHandler, { query: { action: 'verifyVoterSession' }, headers: { authorization: `Bearer ${response.body.member.accessToken}` } });
+  assert.equal(verified.statusCode, 200);
+  assert.equal(verified.body.member.name, 'Member Without Serial');
+});
+
+test('phone-only login fails closed for duplicate phone numbers and inactive statuses', async () => {
+  db.seed('members/phone_a', { name: 'Member A', phoneNumber: '08055550123', eligibilityStatus: 'YES' });
+  db.seed('members/phone_b', { name: 'Member B', phoneNumber: '08055550123', eligibilityStatus: 'YES' });
+  const duplicate = await student('login', { phoneNumber: '08055550123' });
+  assert.equal(duplicate.statusCode, 403);
+  db.reset();
+  db.seed('members/inactive', { name: 'Inactive Member', phoneNumber: '08055550123', eligibilityStatus: 'ELECTORAL OFFICER' });
+  const inactive = await student('login', { phoneNumber: '08055550123' });
+  assert.equal(inactive.statusCode, 403);
+});
+
+test('admin can mark a candidate stepped down and the server refuses that candidate in a ballot', async () => {
+  seedPeople();
+  await activateElection();
+  const updated = await admin('setCandidateSteppedDown', { id: 'c1', steppedDown: true });
+  assert.equal(updated.statusCode, 200);
+  assert.equal(db.read('candidates/c1').steppedDown, true);
+  const ballot = await student('publicBallotData');
+  assert.equal(ballot.body.candidates.find(candidate => candidate.id === 'c1').steppedDown, true);
+  const refused = await adaVote();
+  assert.equal(refused.statusCode, 400);
+  assert.equal(refused.body.code, 'CANDIDATE_STEPPED_DOWN');
+  assert.equal(db.read('candidates/c1').votes, 0);
+  assert.equal(db.read('members/1').hasVoted, false);
+  const restored = await admin('setCandidateSteppedDown', { id: 'c1', steppedDown: false });
+  assert.equal(restored.statusCode, 200);
+  assert.equal(db.read('candidates/c1').steppedDown, false);
 });

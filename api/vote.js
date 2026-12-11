@@ -6,7 +6,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { getElectionStatus } from './_election.js';
 import { positionKey, positionLabel } from './_positions.js';
 import { verifyToken } from './_session.js';
-import { isEligibleMember, normaliseSn, memberDocId } from '../src/utils/memberHelpers.js';
+import { isEligibleMember } from '../src/utils/memberHelpers.js';
 
 // Far more choices than any real ballot has positions; stops one request from
 // asking the database for thousands of candidates.
@@ -27,7 +27,7 @@ async function handler(req, res) {
   const authorization = req.headers.authorization || '';
   const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
   const session = verifyToken(token, process.env.SERVER_SESSION_SECRET || '');
-  const sn = session?.role === 'voter' ? normaliseSn(session.sn) : null;
+  const memberId = session?.role === 'voter' && typeof session.memberId === 'string' && /^[a-zA-Z0-9_-]{1,150}$/.test(session.memberId) ? session.memberId : ''; 
   const { candidateId, candidateIds } = req.body || {};
 
   // Support both multi-position array of candidateIds or single candidateId
@@ -38,7 +38,7 @@ async function handler(req, res) {
     voteIds = [candidateId];
   }
 
-  if (sn === null) {
+  if (!memberId) {
     return res.status(401).json({ success: false, message: 'Your voter session expired. Please sign in again.' });
   }
   if (voteIds.length === 0) {
@@ -60,16 +60,15 @@ async function handler(req, res) {
     return res.status(403).json({ success: false, code: 'ELECTION_NOT_LIVE', phase: election.phase, message });
   }
 
-  const docId = memberDocId(sn);
-  const sRef = db.doc(`members/${docId}`);
+  const sRef = db.doc(`members/${memberId}`);
 
   const studentSnap = await sRef.get();
   if (!studentSnap.exists) {
     return res.status(404).json({ success: false, message: 'Member record not found.' });
   }
   const member = studentSnap.data();
-  if (Number(member.sn) !== sn || !isEligibleMember(member)) {
-    return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This S/N is not active. Please contact the Election Officer.' });
+  if (!isEligibleMember(member)) {
+    return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This phone number is not active for voting. Please contact the Election Officer.' });
   }
   if (member.hasVoted) {
     return res.status(409).json({ success: false, message: 'You have already voted.' });
@@ -92,6 +91,9 @@ async function handler(req, res) {
   if (chosen.some((snap) => !snap.exists)) {
     return refuseBallot(res, 'CANDIDATE_NOT_FOUND', 'One of the candidates you chose is no longer on the ballot.' + again);
   }
+  if (chosen.some(snap => Boolean((snap.data() || {}).steppedDown))) {
+    return refuseBallot(res, 'CANDIDATE_STEPPED_DOWN', 'A candidate you selected has stepped down. Please refresh the ballot and choose another candidate.' + again);
+  }
   const positionsTaken = new Set();
   for (const snap of chosen) {
     const position = (snap.data() || {}).position;
@@ -113,6 +115,9 @@ async function handler(req, res) {
       if (fresh.data().hasVoted) {
         throw new Error('ALREADY_VOTED');
       }
+      const transactionCandidates = await Promise.all(voteIds.map(cid => tx.get(db.doc(`candidates/${cid}`))));
+      if (transactionCandidates.some(snap => !snap.exists)) throw new Error('CANDIDATE_NOT_FOUND');
+      if (transactionCandidates.some(snap => Boolean((snap.data() || {}).steppedDown))) throw new Error('CANDIDATE_STEPPED_DOWN');
 
       // Atomically increment votes for each chosen position candidate
       for (const cid of voteIds) {
@@ -132,12 +137,18 @@ async function handler(req, res) {
       return res.status(409).json({ success: false, message: 'You have already voted.' });
     }
     if (e.message === 'VOTER_NOT_ACTIVE') {
-      return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This S/N is not active. Please contact the Election Officer.' });
+      return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This phone number is not active for voting. Please contact the Election Officer.' });
+    }
+    if (e.message === 'CANDIDATE_STEPPED_DOWN') {
+      return refuseBallot(res, 'CANDIDATE_STEPPED_DOWN', 'A candidate you selected has stepped down. Please refresh the ballot and choose another candidate.');
+    }
+    if (e.message === 'CANDIDATE_NOT_FOUND') {
+      return refuseBallot(res, 'CANDIDATE_NOT_FOUND', 'One of the candidates you chose is no longer on the ballot. Please refresh and try again.');
     }
     throw e;
   }
 
-  await writeAudit({ db, actor: String(sn), action: 'VOTE_CAST', details: { positions: voteIds.length, sn } });
+  await writeAudit({ db, actor: memberId, action: 'VOTE_CAST', details: { positions: voteIds.length } });
   return res.status(200).json({ success: true, message: 'Votes recorded successfully!' });
 }
 
