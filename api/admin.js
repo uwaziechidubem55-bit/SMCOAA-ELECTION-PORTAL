@@ -3,6 +3,7 @@ import { withApiSafety } from './_http.js';
 // Guarded with a high-level diagnostic log layer to force Vercel to report silent errors.
 import { createHash } from 'crypto';
 import { writeAudit } from './_audit.js';
+import { deleteStalePresence, getPresenceSince, isSupabaseConfigured, listAllVoteAuditActors, listAudit } from './_supabase.js';
 import { electionEndStampFor, getElectionStatus } from './_election.js';
 import { MEMBERS } from '../src/config/members.js';
 import { addNewMembers, parseMemberCsv, previewMembers } from './_memberImport.js';
@@ -305,11 +306,12 @@ async function handler(req, res) {
         const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
         const dayStartIso = dayStart.toISOString();
 
-        const [presenceSnap, membersSnap, candidatesSnap, auditSnap, mainSnap, supportSnap] = await Promise.all([
-          db.collection('presence').get(),
+        const supabaseMode = isSupabaseConfigured();
+        const [presenceRows, membersSnap, candidatesSnap, auditRows, mainSnap, supportSnap] = await Promise.all([
+          supabaseMode ? getPresenceSince(twoMinAgo) : db.collection('presence').get(),
           db.collection('members').get(),
           db.collection('candidates').get(),
-          db.collection('auditLogs').orderBy('at', 'desc').limit(100).get(),
+          supabaseMode ? listAudit({ limit: 100 }) : db.collection('auditLogs').orderBy('at', 'desc').limit(100).get(),
           db.doc('settings/main').get(),
           db.collection('supportMessages').limit(100).get(),
         ]);
@@ -317,28 +319,32 @@ async function handler(req, res) {
         // ---- presence: online = seen in the last 2 minutes ----
         const byPage = {};
         const online = [];
-        const staleRefs = [];
-
-        // Resolve active voter presence to the fixed Firestore member roll.
         const membersById = new Map();
         membersSnap.docs.forEach(d => membersById.set(d.id, d.data() || {}));
 
-        presenceSnap.docs.forEach(d => {
-          const p = d.data();
+        const presenceList = supabaseMode
+          ? presenceRows.map(p => ({ id: p.anon_id, ...p, memberId: p.member_id, lastSeen: p.last_seen }))
+          : presenceRows.docs.map(d => ({ id: d.id, ...d.data() }));
+        presenceList.forEach(p => {
           if (p.lastSeen && p.lastSeen >= twoMinAgo) {
             byPage[p.page || 'unknown'] = (byPage[p.page || 'unknown'] || 0) + 1;
             const member = p.role === 'voter' && p.memberId ? membersById.get(p.memberId) : null;
             const person = member ? { name: member.name || '', set: member.set || '', sn: member.sn || '', hasVoted: !!member.hasVoted } : null;
             online.push({
-              id: d.id, page: p.page || 'unknown', role: p.role || 'visitor', lastSeen: p.lastSeen,
+              id: p.id, page: p.page || 'unknown', role: p.role || 'visitor', lastSeen: p.lastSeen,
               ...(person || (p.role === 'voter' && p.memberId ? { memberId: String(p.memberId) } : {})),
             });
-          } else if (!p.lastSeen || now - Date.parse(p.lastSeen || 0) > 60 * 60 * 1000) {
-            staleRefs.push(d.ref);
           }
         });
-        // Silent housekeeping: forget visitors gone for over an hour.
-        staleRefs.slice(0, 50).forEach(r => { r.delete().catch(() => {}); });
+        // Silently trim stale presence rows. This is monitoring data only.
+        if (supabaseMode) {
+          deleteStalePresence(new Date(now - 60 * 60 * 1000).toISOString()).catch(e => console.warn('Presence cleanup skipped:', e.message));
+        } else {
+          presenceRows.docs.filter(d => {
+            const p = d.data();
+            return !p.lastSeen || now - Date.parse(p.lastSeen || 0) > 60 * 60 * 1000;
+          }).slice(0, 50).forEach(d => { d.ref.delete().catch(() => {}); });
+        }
 
         // ---- people ----
         let totalMembers = 0, voted = 0;
@@ -363,8 +369,10 @@ async function handler(req, res) {
 
         // ---- diary ----
         const VOTER_ACTIONS = ['VOTER_LOGIN', 'VOTER_LOGIN_FAILED', 'VOTE_CAST'];
-        const audit = auditSnap.docs.map(d => {
-          const row = { id: d.id, ...d.data() };
+        const auditSource = supabaseMode
+          ? auditRows.map(row => ({ ...row, id: row.id }))
+          : auditRows.docs.map(d => ({ id: d.id, ...d.data() }));
+        const audit = auditSource.map(row => {
           const member = VOTER_ACTIONS.includes(row.action) ? membersById.get(String(row.actor || '')) : null;
           const person = member ? { name: member.name || '', sex: member.sex || '', set: member.set || '', sn: member.sn || '', hasVoted: !!member.hasVoted } : null;
           return person ? { ...row, person } : row;
@@ -388,14 +396,17 @@ async function handler(req, res) {
       }
       case 'superAuditVerification': {
         if (!isSuper(req)) return res.status(403).json({ success: false, message: 'Super admin session required' });
+        const supabaseMode = isSupabaseConfigured();
         const [membersSnap, candidatesSnap, voteAuditSnap, recentAuditSnap] = await Promise.all([
           db.collection('members').get(),
           db.collection('candidates').get(),
-          db.collection('auditLogs').where('action', '==', 'VOTE_CAST').get(),
-          db.collection('auditLogs').orderBy('at', 'desc').limit(100).get(),
+          supabaseMode ? listAllVoteAuditActors() : db.collection('auditLogs').where('action', '==', 'VOTE_CAST').get(),
+          supabaseMode ? listAudit({ limit: 100 }) : db.collection('auditLogs').orderBy('at', 'desc').limit(100).get(),
         ]);
         const votedMembers = membersSnap.docs.filter(d => Boolean((d.data() || {}).hasVoted)).length;
-        const voteActors = new Set(voteAuditSnap.docs.map(d => String((d.data() || {}).actor || '')).filter(Boolean));
+        const voteActors = supabaseMode
+          ? voteAuditSnap
+          : new Set(voteAuditSnap.docs.map(d => String((d.data() || {}).actor || '')).filter(Boolean));
         const positions = {};
         candidatesSnap.docs.forEach(d => {
           const candidate = d.data() || {};
@@ -414,10 +425,9 @@ async function handler(req, res) {
           memberFlagCount: votedMembers,
           ballotAuditCount: voteActors.size,
         });
-        const latestEvents = recentAuditSnap.docs.map(d => {
-          const row = d.data() || {};
-          return { at: row.at || '', action: String(row.action || 'UNKNOWN') };
-        });
+        const latestEvents = (supabaseMode ? recentAuditSnap : recentAuditSnap.docs.map(d => d.data() || {})).map(row => ({
+          at: row.at || '', action: String(row.action || 'UNKNOWN'),
+        }));
         return res.json({ success: true, report: {
           generatedAt: new Date().toISOString(),
           summary: {
@@ -435,18 +445,25 @@ async function handler(req, res) {
       case 'superAuditFeed': {
         if (!isSuper(req)) return res.status(403).json({ success: false, message: 'Super admin session required' });
         const limit = Math.min(Number(payload.limit) || 200, 500);
-        const snap = await db.collection('auditLogs').orderBy('at', 'desc').limit(limit).get();
-        return res.json({ success: true, items: snap.docs.map(d => ({ id: d.id, ...d.data() })) });
+        const items = isSupabaseConfigured()
+          ? await listAudit({ limit })
+          : (await db.collection('auditLogs').orderBy('at', 'desc').limit(limit).get()).docs.map(d => ({ id: d.id, ...d.data() }));
+        return res.json({ success: true, items });
       }
 
       // Voters who signed in, with their code-roll details and vote state.
       case 'superLogins': {
         if (!isSuper(req)) return res.status(403).json({ success: false, message: 'Super admin session required' });
         const limit = Math.min(Math.max(Number(payload.limit) || 400, 50), 1000);
-        let query = db.collection('auditLogs').where('action', '==', 'VOTER_LOGIN');
-        if (payload.before) query = query.where('at', '<', String(payload.before));
-        const snap = await query.orderBy('at', 'desc').limit(limit).get();
-        const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        let rows;
+        if (isSupabaseConfigured()) {
+          rows = await listAudit({ limit, action: 'VOTER_LOGIN', before: payload.before ? String(payload.before) : undefined });
+        } else {
+          let query = db.collection('auditLogs').where('action', '==', 'VOTER_LOGIN');
+          if (payload.before) query = query.where('at', '<', String(payload.before));
+          const snap = await query.orderBy('at', 'desc').limit(limit).get();
+          rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        }
         const ids = [...new Set(rows.map(r => String(r.actor || '')).filter(id => /^\d{4}-\d+$/.test(id)))];
         const found = await Promise.all(ids.map(id => db.doc(`members/${id}`).get()));
         const members = new Map();
@@ -465,12 +482,16 @@ async function handler(req, res) {
 
       case 'superCleanupPresence': {
         if (!isSuper(req)) return res.status(403).json({ success: false, message: 'Super admin session required' });
+        const cutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+        if (isSupabaseConfigured()) {
+          const removed = await deleteStalePresence(cutoff);
+          return res.json({ success: true, removed });
+        }
         const snap = await db.collection('presence').get();
-        const now = Date.now();
         let removed = 0;
         const stale = snap.docs.filter(d => {
           const p = d.data();
-          return !p.lastSeen || now - Date.parse(p.lastSeen) > 10 * 60 * 1000;
+          return !p.lastSeen || Date.parse(p.lastSeen) < Date.parse(cutoff);
         });
         await Promise.all(stale.map(d => d.ref.delete().then(() => { removed += 1; }).catch(() => {})));
         return res.json({ success: true, removed });

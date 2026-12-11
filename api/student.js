@@ -4,6 +4,7 @@ import { getAdminDb } from './_admin.js';
 import { writeAudit } from './_audit.js';
 import { clientIp, consumeRateLimit, waitText } from './_ratelimit.js';
 import { getElectionStatus } from './_election.js';
+import { consumePresenceRateLimit, isSupabaseConfigured, upsertPresence } from './_supabase.js';
 
 import { parseLogin, memberDocId } from '../src/utils/memberHelpers.js';
 
@@ -98,28 +99,42 @@ async function presence(req, res) {
   }
   // Bound unauthenticated heartbeat writes while allowing normal 45-second clients.
   const ip = clientIp(req);
+  const presenceLimiter = isSupabaseConfigured()
+    ? consumePresenceRateLimit
+    : (options) => consumeRateLimit(getAdminDb(), options);
   const [ipGate, clientGate] = await Promise.all([
-    consumeRateLimit(getAdminDb(), { scope: 'presence-ip', who: ip, rules: [{ limit: 120, windowSec: 60 }] }),
-    consumeRateLimit(getAdminDb(), { scope: 'presence-client', who: `${ip}|${safeId}`, rules: [{ limit: 5, windowSec: 60 }] }),
+    presenceLimiter({ scope: 'presence-ip', who: ip, rules: [{ limit: 120, windowSec: 60 }] }),
+    presenceLimiter({ scope: 'presence-client', who: `${ip}|${safeId}`, rules: [{ limit: 5, windowSec: 60 }] }),
   ]);
   const gate = !ipGate.ok ? ipGate : clientGate;
   if (!gate.ok) return res.status(429).json({ success: false, message: 'Presence updates are temporarily limited.' });
   const now = new Date().toISOString();
-  const ref = getAdminDb().doc(`presence/${safeId}`);
-  const existing = await ref.get();
-  const safeRole = String(role || 'visitor').slice(0, 20);
-  // A logged-in student also says who they are, so the Super Admin's online
-  // list can show the person instead of a random code. Cleared on logout.
+  const requestedRole = String(role || 'visitor');
+  const safeRole = ['admin', 'staff', 'voter', 'visitor'].includes(requestedRole) ? requestedRole : 'visitor';
+  // A logged-in student may identify their set/SN to the server so the
+  // Super Admin can resolve active presence against the private voter roll.
   const safeMemberId = safeRole === 'voter'
     ? String(memberId || '').replace(/[^0-9-]/g, '').slice(0, 20)
     : '';
-  await ref.set({
-    page: String(page).slice(0, 60),
-    role: safeRole,
-    memberId: safeMemberId,
-    lastSeen: now,
-    firstSeen: existing.exists && existing.data().firstSeen ? existing.data().firstSeen : now,
-  }, { merge: true });
+  if (isSupabaseConfigured()) {
+    await upsertPresence({
+      anonId: safeId,
+      page: String(page).slice(0, 60),
+      role: safeRole,
+      memberId: safeMemberId,
+      now,
+    });
+  } else {
+    const ref = getAdminDb().doc(`presence/${safeId}`);
+    const existing = await ref.get();
+    await ref.set({
+      page: String(page).slice(0, 60),
+      role: safeRole,
+      memberId: safeMemberId,
+      lastSeen: now,
+      firstSeen: existing.exists && existing.data().firstSeen ? existing.data().firstSeen : now,
+    }, { merge: true });
+  }
   return res.status(200).json({ success: true });
 }
 

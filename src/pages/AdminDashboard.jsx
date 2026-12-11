@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { adminApi } from '../utils/adminApi';
-import { winnersByPosition } from '../utils/positions';
+import { winnersByPosition, positionKey } from '../utils/positions';
 import { SkeletonBox, StatsGridSkeleton } from '../components/Skeleton';
 
 const MAX_PER_POSITION = 5;
@@ -668,13 +668,17 @@ export default function AdminDashboard() {
   const handleSaveCandidate = async () => {
     if (!name.trim() || !position.trim()) { alert('Name and position are required.'); return; }
     if (!editingCandidate && !photo) { alert('A candidate photo is required.'); return; }
+    // Reuse the exact stored position label whenever a new spelling/case variant
+    // matches an existing office, so opponents are grouped into one ballot section.
+    const matchingPosition = candidates.find(candidate => positionKey(candidate.position) === positionKey(position));
+    const savedPosition = matchingPosition?.position || position.trim();
     if (photo && (!ALLOWED_PHOTO_TYPES.includes(photo.type) || photo.size > MAX_PHOTO_KB * 1024)) {
       alert(`Photo must be JPG/JPEG and under ${MAX_PHOTO_KB}KB (passport photo size).`);
       return;
     }
     try {
       if (editingCandidate) {
-        await adminApi('saveCandidate', { id: editingCandidate.id, data: { name: name.trim(), position: position.trim() } });
+        await adminApi('saveCandidate', { id: editingCandidate.id, data: { name: name.trim(), position: savedPosition } });
         // Upload photo if a new one was selected (Cloudinary — signature from /api/upload)
         if (photo) {
           const photoURL = await uploadPhotoToCloudinary(photo);
@@ -688,7 +692,7 @@ export default function AdminDashboard() {
           photoURL = await uploadPhotoToCloudinary(photo);
         }
         await adminApi('saveCandidate', {
-          data: { name: name.trim(), position: position.trim(), votes: 0, photo: photoURL, photoURL }
+          data: { name: name.trim(), position: savedPosition, votes: 0, photo: photoURL, photoURL }
         });
       }
       setName(''); setPosition('');
@@ -1177,7 +1181,10 @@ export default function AdminDashboard() {
               <h3 style={{ margin: '0 0 12px 0', color: '#341D61' }}>{editingCandidate ? '✏️ Edit Candidate' : '➕ Add Candidate Manually'}</h3>
               <p style={{ margin: '0 0 12px', color: '#625b6d', fontSize: 13 }}>Name, position, and a JPG/JPEG photo are required for new candidates.</p>
               <input aria-label="Candidate name" placeholder="Full Name" value={name} onChange={e => setName(e.target.value)} style={inputStyle} />
-              <input aria-label="Candidate position" placeholder="Position" value={position} onChange={e => setPosition(e.target.value)} style={inputStyle} />
+              <input aria-label="Candidate position" list="candidate-position-options" placeholder="Position" value={position} onChange={e => setPosition(e.target.value)} style={inputStyle} />
+              <datalist id="candidate-position-options">
+                {[...new Set(candidates.map(candidate => String(candidate.position || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)).map(existingPosition => <option key={existingPosition} value={existingPosition} />)}
+              </datalist>
           <label style={labelStyle}>Candidate Photo (required for new candidates; JPG/JPEG, max 500KB):</label>
               <input
                 type="file"
@@ -1635,4 +1642,4 @@ export default function AdminDashboard() {
       </div>
     </div>
   );
-} 
+}

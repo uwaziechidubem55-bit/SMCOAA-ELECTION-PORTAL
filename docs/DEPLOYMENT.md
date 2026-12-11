@@ -25,6 +25,15 @@ Server-side Admin SDK:
 - `FIREBASE_SERVICE_ACCOUNT` — service-account JSON serialized as one environment-variable value.
 - `SERVER_SESSION_SECRET` — at least 32 random characters, used to sign all admin, Super Admin, and Election View sessions. The API fails closed if it is missing or shorter.
 
+## Supabase (server-side audit and presence)
+
+- `SUPABASE_URL` — the Supabase project URL.
+- `SUPABASE_SECRET_KEY` — a Supabase secret key, used only by Vercel server APIs. Never add a `VITE_` prefix or place this key in browser code.
+- Create the audit/presence tables by running `supabase/schema.sql` in Supabase SQL Editor.
+- Run `supabase/presence_rate_limit.sql` as well to move presence heartbeat throttling from Firestore into Supabase.
+- Browser roles `anon` and `authenticated` receive no access to these tables; all access is server-side.
+- Historical Firestore audit/presence rows are not automatically copied. Existing voter/member records, ballots, candidates, settings, and results remain in Firestore.
+
 Voter login and vote recording require Firestore documents under `members/{set-sn}`. The UI and API can be built before the Firebase project is configured, but those operations require the Firebase project and member data to be loaded before they can work in production.
 
 ## Cloudinary
