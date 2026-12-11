@@ -12,7 +12,7 @@ The API is authoritative for election timing. Admin settings use Nigerian local 
 
 ## Privacy / dashboard reporting
 
-Voter login uses only the registered phone number, matched server-side against the private eligibility register; S/N is optional. Only records explicitly marked YES in Eligible Voters are active; blank and ELECTORAL OFFICER statuses are inactive. Phone numbers and register details are not returned to voter-facing browser code. Admin and Election View turnout endpoints return only `hasVoted` flags. Super Admin reporting is restricted to its two-session authorization.
+Voter login uses only the registered phone number, matched server-side against the private eligibility register; S/N is optional. All named entries in the approved register with a valid phone number are active regardless of the Eligible Voters status; blank and officer labels are informational only. Duplicate phone numbers are denied until the register is corrected. Phone numbers and register details are not returned to voter-facing browser code. Admin and Election View turnout endpoints return only `hasVoted` flags. Super Admin reporting is restricted to its two-session authorization.
 
 ## Tests
 

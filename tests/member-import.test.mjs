@@ -68,7 +68,7 @@ test('CSV parser supports quoted commas and rejects duplicate voter identifiers'
 });
 
 test('named rows without S/N are importable by phone; serial-only void rows stay ignored', async () => {
-  const csvText = 'S/N,Member Name,Phone Number,Eligible Voters\n,Member Without Serial,08055550123,YES\n349,,,\n';
+  const csvText = 'S/N,Member Name,Phone Number,Eligible Voters\n,Member Without Serial,08055550123,ELECTORAL OFFICER\n349,,,\n';
   const preview = await call('previewMemberImport', { csvText });
   assert.equal(preview.statusCode, 200);
   assert.equal(preview.body.preview.total, 1);

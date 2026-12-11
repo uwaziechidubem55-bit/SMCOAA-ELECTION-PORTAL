@@ -34,8 +34,9 @@ export function memberDocId(input) {
 }
 
 export function isEligibleMember(member) {
-  return String(member?.eligibilityStatus || '').trim().toUpperCase() === ELIGIBLE_STATUS
-    && Boolean(String(member?.name || '').trim())
+  // The association has confirmed that every named entry on the supplied
+  // register may vote; the old Eligible Voters status column is informational.
+  return Boolean(String(member?.name || '').trim())
     && Boolean(normalisePhone(member?.phoneNumber));
 }
 

@@ -15,11 +15,13 @@ test('login requires S/N and a phone number that normalizes to digits', () => {
   assert.equal(parseLogin(''), null);
   assert.deepEqual(parseLogin('08012345678'), { phone: '08012345678' });
 });
-test('only explicit YES records with usable phone/name are eligible', () => {
+test('every named register entry with a usable phone is eligible regardless of status', () => {
   const base = { name: 'Ada Obi', phoneNumber: '08012345678' };
   assert.equal(isEligibleMember({ ...base, eligibilityStatus: 'YES' }), true);
-  assert.equal(isEligibleMember({ ...base, eligibilityStatus: '' }), false);
-  assert.equal(isEligibleMember({ ...base, eligibilityStatus: 'ELECTORAL OFFICER' }), false);
+  assert.equal(isEligibleMember({ ...base, eligibilityStatus: '' }), true);
+  assert.equal(isEligibleMember({ ...base, eligibilityStatus: 'ELECTORAL OFFICER' }), true);
+  assert.equal(isEligibleMember({ name: '', phoneNumber: '08012345678', eligibilityStatus: '' }), false);
+  assert.equal(isEligibleMember({ name: 'Missing phone' }), false);
 });
 test('public member payload omits phone and register details', () => {
   const payload = publicMember({ sn: 1, name: 'Ada Obi', phoneNumber: '08012345678', eligibilityStatus: 'YES', hasVoted: false }, 'signed');

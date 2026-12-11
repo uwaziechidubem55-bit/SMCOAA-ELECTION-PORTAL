@@ -73,7 +73,7 @@ function parseCsvRows(input) {
     const registrationDate = indexes.registrationDate < 0 ? '' : String(cells[indexes.registrationDate] || '').trim();
     const duesPaid = indexes.duesPaid < 0 ? '' : String(cells[indexes.duesPaid] || '').trim().toUpperCase();
     const eligibilityStatus = indexes.eligibilityStatus < 0 ? '' : String(cells[indexes.eligibilityStatus] || '').trim().toUpperCase();
-    const member = { ...(sn !== null ? { sn } : {}), name, phoneNumber, registrationDate, duesPaid, eligibilityStatus, eligible: eligibilityStatus === 'YES' };
+    const member = { ...(sn !== null ? { sn } : {}), name, phoneNumber, registrationDate, duesPaid, eligibilityStatus, eligible: true };
     const id = memberIdFor(member);
     if (seenIds.has(id)) throw new Error(`Row ${line}: Duplicate member identity (same S/N, or same name and phone for a blank S/N).`);
     if (sn !== null && seenSerials.has(sn)) throw new Error(`Row ${line}: Duplicate S/N ${sn}.`);
@@ -97,7 +97,7 @@ export function validateMemberRows(rows) {
     if (!name || name.length > 120) throw new Error(`Row ${line}: Member Name is required and must be no more than 120 characters.`);
     if (!phoneNumber) throw new Error(`Row ${line}: A valid phone number is required.`);
     const eligibilityStatus = String(row?.eligibilityStatus || '').trim().toUpperCase();
-    return { ...(sn !== null ? { sn } : {}), name, phoneNumber, registrationDate: String(row?.registrationDate || '').trim(), duesPaid: String(row?.duesPaid || '').trim().toUpperCase(), eligibilityStatus, eligible: eligibilityStatus === 'YES' };
+    return { ...(sn !== null ? { sn } : {}), name, phoneNumber, registrationDate: String(row?.registrationDate || '').trim(), duesPaid: String(row?.duesPaid || '').trim().toUpperCase(), eligibilityStatus, eligible: true };
   });
 }
 
@@ -121,7 +121,7 @@ export async function previewMembers(db, rows) {
   const alreadyPresent = targetIds.filter(id => existingIds.has(id)).length;
   const phoneCounts = new Map();
   members.forEach(m => phoneCounts.set(m.phoneNumber, (phoneCounts.get(m.phoneNumber) || 0) + 1));
-  return { total: members.length, toCreate: members.length - alreadyPresent, alreadyPresent, eligible: members.filter(m => m.eligible).length, inactive: members.filter(m => !m.eligible).length, ambiguousPhones: [...phoneCounts.values()].filter(count => count > 1).length };
+  return { total: members.length, toCreate: members.length - alreadyPresent, alreadyPresent, eligible: members.length, inactive: 0, ambiguousPhones: [...phoneCounts.values()].filter(count => count > 1).length };
 }
 
 export async function addNewMembers(db, rows) {
@@ -140,5 +140,5 @@ export async function addNewMembers(db, rows) {
     if (exists) updated += 1; else created += 1;
   }
   await batch.commit();
-  return { total: members.length, created, updated, alreadyPresent: updated, eligible: members.filter(m => m.eligible).length, inactive: members.filter(m => !m.eligible).length };
+  return { total: members.length, created, updated, alreadyPresent: updated, eligible: members.length, inactive: 0 };
 }

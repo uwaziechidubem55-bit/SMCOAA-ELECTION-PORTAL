@@ -556,15 +556,15 @@ test('phone-only login also accepts an eligible record with no S/N and keeps pho
   assert.equal(verified.body.member.name, 'Member Without Serial');
 });
 
-test('phone-only login fails closed for duplicate phone numbers and inactive statuses', async () => {
+test('phone-only login fails closed for duplicate numbers but accepts every listed status', async () => {
   db.seed('members/phone_a', { name: 'Member A', phoneNumber: '08055550123', eligibilityStatus: 'YES' });
   db.seed('members/phone_b', { name: 'Member B', phoneNumber: '08055550123', eligibilityStatus: 'YES' });
   const duplicate = await student('login', { phoneNumber: '08055550123' });
   assert.equal(duplicate.statusCode, 403);
   db.reset();
   db.seed('members/inactive', { name: 'Inactive Member', phoneNumber: '08055550123', eligibilityStatus: 'ELECTORAL OFFICER' });
-  const inactive = await student('login', { phoneNumber: '08055550123' });
-  assert.equal(inactive.statusCode, 403);
+  const listed = await student('login', { phoneNumber: '08055550123' });
+  assert.equal(listed.statusCode, 200);
 });
 
 test('admin can mark a candidate stepped down and the server refuses that candidate in a ballot', async () => {
