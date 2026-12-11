@@ -1,4 +1,4 @@
-import { SEX_VALUES } from '../src/utils/memberHelpers.js';
+import { memberDocId, normalisePhone, normaliseSn } from '../src/utils/memberHelpers.js';
 
 export const MAX_MEMBER_IMPORT_ROWS = 1000;
 const MAX_CSV_CHARS = 1024 * 1024;
@@ -37,35 +37,46 @@ function parseCsvRows(input) {
   const headers = rows[0].map(normalizeHeader);
   const find = names => headers.findIndex(h => names.includes(h));
   const indexes = {
-    set: find(['set', 'setyear', 'year']),
     sn: find(['sn', 'serialnumber', 'serialno', 'number']),
     name: find(['name', 'fullname', 'membername']),
-    sex: find(['sex', 'gender']),
+    phoneNumber: find(['phone', 'phonenumber', 'mobile', 'mobilenumber', 'telephone']),
+    registrationDate: find(['registrationdate', 'regdate']),
+    duesPaid: find(['paymentofdues', 'duespaid', 'dues']),
+    eligibilityStatus: find(['eligiblevoters', 'eligibility', 'eligibilitystatus', 'eligible']),
   };
-  const missing = Object.entries(indexes).filter(([, index]) => index < 0).map(([key]) => key);
-  if (missing.length) throw new Error(`CSV is missing required column(s): ${missing.join(', ')}. Required headers: Set, S/N, Name, Sex.`);
+  const missing = ['sn', 'name', 'phoneNumber'].filter(key => indexes[key] < 0);
+  if (missing.length) throw new Error('CSV must include S/N, Member Name, and Phone Number columns.');
 
   const members = [];
   const seen = new Set();
   for (let i = 1; i < rows.length; i += 1) {
     const cells = rows[i];
     const line = i + 1;
-    const setText = cells[indexes.set] || '';
     const snText = cells[indexes.sn] || '';
-    const name = (cells[indexes.name] || '').trim();
-    const sex = (cells[indexes.sex] || '').trim();
-    if (!/^\d{4}$/.test(setText)) throw new Error(`Row ${line}: Set must be a four-digit year.`);
-    const set = Number(setText);
-    if (set < 1900 || set > 2100) throw new Error(`Row ${line}: Set year is outside the allowed range.`);
-    if (!/^\d{1,4}$/.test(snText) || Number(snText) < 1) throw new Error(`Row ${line}: S/N must be a whole number from 1 to 9999.`);
-    if (!name || name.length > 120) throw new Error(`Row ${line}: Name is required and must be no more than 120 characters.`);
-    if (!SEX_VALUES.includes(sex)) throw new Error(`Row ${line}: Sex must be one of ${SEX_VALUES.join(', ')}.`);
-    const sn = Number(snText);
-    const id = `${set}-${sn}`;
-    if (seen.has(id)) throw new Error(`Row ${line}: Duplicate Set/S/N ${id} in this file.`);
+    const name = String(cells[indexes.name] || '').trim();
+    // A numbered-but-empty row is intentionally void; ignore it and never create a login.
+    if (!snText && !name) continue;
+    if (!snText && name) throw new Error(`Row ${line}: Name has no S/N; it cannot be imported as a voter.`);
+    if (snText && !name) continue;
+    const sn = normaliseSn(snText);
+    if (sn === null) throw new Error(`Row ${line}: S/N must be a whole number from 1 to 999.`);
+    if (name.length > 120) throw new Error(`Row ${line}: Member Name must be no more than 120 characters.`);
+    const phoneNumber = String(cells[indexes.phoneNumber] || '').trim();
+    if (!normalisePhone(phoneNumber)) throw new Error(`Row ${line}: Enter a valid phone number for S/N ${sn}.`);
+    const registrationDate = indexes.registrationDate < 0 ? '' : String(cells[indexes.registrationDate] || '').trim();
+    const duesPaid = indexes.duesPaid < 0 ? '' : String(cells[indexes.duesPaid] || '').trim().toUpperCase();
+    const eligibilityStatus = indexes.eligibilityStatus < 0 ? '' : String(cells[indexes.eligibilityStatus] || '').trim().toUpperCase();
+    const id = memberDocId(sn);
+    if (seen.has(id)) throw new Error(`Row ${line}: Duplicate S/N ${sn}.`);
     seen.add(id);
-    members.push({ set, sn, name, sex });
+    members.push({
+      sn, name, phoneNumber, registrationDate,
+      duesPaid,
+      eligibilityStatus,
+      eligible: eligibilityStatus === 'YES',
+    });
   }
+  if (!members.length) throw new Error('No named rows with a valid S/N were found. Void rows were ignored.');
   return members;
 }
 
@@ -75,19 +86,24 @@ export function validateMemberRows(rows) {
   }
   const seen = new Set();
   return rows.map((row, index) => {
-    const set = Number(row?.set);
-    const sn = Number(row?.sn);
+    const sn = normaliseSn(row?.sn);
     const name = typeof row?.name === 'string' ? row.name.trim() : '';
-    const sex = typeof row?.sex === 'string' ? row.sex.trim() : '';
+    const phoneNumber = typeof row?.phoneNumber === 'string' ? row.phoneNumber.trim() : '';
     const line = index + 1;
-    if (!Number.isInteger(set) || set < 1900 || set > 2100) throw new Error(`Row ${line}: Invalid set year.`);
-    if (!Number.isInteger(sn) || sn < 1 || sn > 9999) throw new Error(`Row ${line}: S/N must be from 1 to 9999.`);
-    if (!name || name.length > 120) throw new Error(`Row ${line}: Name is required and must be no more than 120 characters.`);
-    if (!SEX_VALUES.includes(sex)) throw new Error(`Row ${line}: Invalid sex value.`);
-    const id = `${set}-${sn}`;
-    if (seen.has(id)) throw new Error(`Row ${line}: Duplicate Set/S/N ${id}.`);
+    if (sn === null) throw new Error(`Row ${line}: S/N must be from 1 to 999.`);
+    if (!name || name.length > 120) throw new Error(`Row ${line}: Member Name is required and must be no more than 120 characters.`);
+    if (!normalisePhone(phoneNumber)) throw new Error(`Row ${line}: A valid phone number is required.`);
+    const id = memberDocId(sn);
+    if (seen.has(id)) throw new Error(`Row ${line}: Duplicate S/N ${sn}.`);
     seen.add(id);
-    return { set, sn, name, sex };
+    const eligibilityStatus = String(row?.eligibilityStatus || '').trim().toUpperCase();
+    return {
+      sn, name, phoneNumber,
+      registrationDate: String(row?.registrationDate || '').trim(),
+      duesPaid: String(row?.duesPaid || '').trim().toUpperCase(),
+      eligibilityStatus,
+      eligible: eligibilityStatus === 'YES',
+    };
   });
 }
 
@@ -99,24 +115,24 @@ export async function previewMembers(db, rows) {
   const members = validateMemberRows(rows);
   const snapshot = await db.collection('members').get();
   const existing = new Set(snapshot.docs.map(doc => doc.id));
-  const alreadyPresent = members.filter(m => existing.has(`${m.set}-${m.sn}`)).length;
-  return { total: members.length, toCreate: members.length - alreadyPresent, alreadyPresent };
+  const alreadyPresent = members.filter(m => existing.has(memberDocId(m.sn))).length;
+  return { total: members.length, toCreate: members.length - alreadyPresent, alreadyPresent, eligible: members.filter(m => m.eligible).length, inactive: members.filter(m => !m.eligible).length };
 }
 
 export async function addNewMembers(db, rows) {
   const members = validateMemberRows(rows);
   const snapshot = await db.collection('members').get();
   const existing = new Set(snapshot.docs.map(doc => doc.id));
-  const newMembers = members.filter(m => !existing.has(`${m.set}-${m.sn}`));
+  const newMembers = members.filter(m => !existing.has(memberDocId(m.sn)));
   let batch = db.batch();
   let pending = 0;
   for (const member of newMembers) {
-    const ref = db.doc(`members/${member.set}-${member.sn}`);
-    // Create-only semantics: never overwrite a current voter or change hasVoted.
+    const ref = db.doc(`members/${memberDocId(member.sn)}`);
+    // Create-only: never overwrite an existing record or vote state.
     batch.create(ref, { ...member, hasVoted: false, createdAt: new Date().toISOString() });
     pending += 1;
     if (pending === 400) { await batch.commit(); batch = db.batch(); pending = 0; }
   }
   if (pending) await batch.commit();
-  return { total: members.length, created: newMembers.length, alreadyPresent: members.length - newMembers.length };
+  return { total: members.length, created: newMembers.length, alreadyPresent: members.length - newMembers.length, eligible: members.filter(m => m.eligible).length, inactive: members.filter(m => !m.eligible).length };
 }

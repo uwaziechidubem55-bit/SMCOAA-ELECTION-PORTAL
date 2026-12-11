@@ -17,6 +17,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { getFakeFirestore } from './helpers/fake-firestore.mjs';
+import { signToken } from '../api/_session.js';
 
 process.env.FIREBASE_SERVICE_ACCOUNT = '{}';
 process.env.SERVER_SESSION_SECRET = 'test-session-secret-with-more-than-thirty-two-chars';
@@ -39,16 +40,18 @@ function makeRes() {
   res.end = () => res;
   return res;
 }
-async function post(body) {
+async function post(body, sn = 1) {
   const res = makeRes();
-  await voteHandler({ method: 'POST', query: {}, body, headers: { 'x-real-ip': '10.0.0.1' } }, res);
+  const now = Math.floor(Date.now() / 1000);
+  const voterToken = signToken({ role: 'voter', sn, iat: now, exp: now + 3600 }, process.env.SERVER_SESSION_SECRET);
+  await voteHandler({ method: 'POST', query: {}, body, headers: { 'x-real-ip': '10.0.0.1', authorization: `Bearer ${voterToken}` } }, res);
   return res;
 }
 
-const ADA = { name: 'Ada Obi', sex: 'Female', set: 1990, sn: 1, hasVoted: false };
-const BEN = { name: 'Ben Eze', sex: 'Male', set: 1991, sn: 1, hasVoted: false };
-const ADA_DOC = 'members/1990-1';
-const BEN_DOC = 'members/1991-1';
+const ADA = { name: 'Ada Obi', sn: 1, phoneNumber: '08012345678', eligibilityStatus: 'YES', hasVoted: false };
+const BEN = { name: 'Ben Eze', sn: 2, phoneNumber: '08012345679', eligibilityStatus: 'YES', hasVoted: false };
+const ADA_DOC = 'members/1';
+const BEN_DOC = 'members/2';
 
 // id -> [position exactly as typed, name]
 const BALLOT = {
@@ -78,7 +81,7 @@ function seedElection() {
   db.seed('settings/main', { activeMode: 'election', isActive: true });   // switched on, no dates -> live
 }
 const adaVotes = (candidateIds) => post({ set: ADA.set, sn: ADA.sn, candidateIds });
-const benVotes = (candidateIds) => post({ set: BEN.set, sn: BEN.sn, candidateIds });
+const benVotes = (candidateIds) => post({ candidateIds }, BEN.sn);
 const votesOf = (id) => db.read(`candidates/${id}`).votes;
 const totalVotes = () => db.list('candidates').reduce((sum, c) => sum + (c.votes || 0), 0);
 
@@ -323,7 +326,7 @@ test('invalid or absent set/S/N credentials are rejected before candidate lookup
   seedElection();
   const malformed = await post({ set: 'not-a-set', sn: 'x', candidateIds: ['awSmall', 'awBig'] });
   assert.equal(malformed.statusCode, 400);
-  const stranger = await post({ set: 2099, sn: 999, candidateIds: ['awSmall', 'awBig'] });
+  const stranger = await post({ candidateIds: ['awSmall', 'awBig'] }, 999);
   assert.equal(stranger.statusCode, 404);
   const empty = await post({ set: ADA.set, sn: ADA.sn, candidateIds: [] });
   assert.equal(empty.statusCode, 400);
@@ -340,7 +343,7 @@ test('invalid or absent set/S/N credentials are rejected before candidate lookup
 test('unknown members cannot use vote requests to look up candidates', async () => {
   seedElection();
   const before = db.reads;
-  const response = await post({ set: 2099, sn: 999, candidateIds: FULL_BALLOT });
+  const response = await post({ candidateIds: FULL_BALLOT }, 999);
   assert.equal(response.statusCode, 404);
   const reads = db.reads - before;
   assert.ok(reads <= 3, `an unknown member must be rejected before candidate reads (${reads} reads)`);

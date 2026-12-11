@@ -11,40 +11,37 @@ async function post(path, body) {
   if (!res.ok) {
     const error = new Error(data.message || 'Unable to sign in.');
     error.status = res.status;
+    error.code = data.code;
     throw error;
   }
   return data;
 }
 
-/** Voter sign-in: set username + S/N password. No registration or PIN. */
 export default function useVoterAuth() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const login = async (username, password) => {
+  const login = async (sn, phoneNumber) => {
     setLoading(true);
     setError('');
     try {
-      const data = await post('/api/student-login', { username, password });
+      const data = await post('/api/student-login', { sn, phoneNumber });
       const member = data.member;
-      if (!member || !member.name || !member.set || !member.sn) {
-        throw new Error('The member record could not be read. Please contact the administrator.');
+      if (!member || !member.name || !member.sn || !member.accessToken) {
+        throw new Error('The voter record could not be verified. Please contact the Election Officer.');
       }
       const session = {
         name: member.name,
-        sex: member.sex,
-        set: member.set,
         sn: member.sn,
         hasVoted: Boolean(member.hasVoted),
+        accessToken: member.accessToken,
       };
       localStorage.setItem('smcoaa_voterSession', JSON.stringify(session));
       return { success: true, member: session };
     } catch (err) {
       const message = err.status === 429
         ? err.message
-        : err.status === 404
-          ? 'Set or S/N does not match the membership roll.'
-          : err.message || 'Unable to sign in. Please try again.';
+        : err.message || 'Unable to sign in. Please try again.';
       setError(message);
       return { success: false, error: message };
     } finally {

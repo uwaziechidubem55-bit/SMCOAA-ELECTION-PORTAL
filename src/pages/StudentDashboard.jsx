@@ -39,50 +39,33 @@ export default function StudentDashboard() {
   useEffect(() => {
     const loadData = async () => {
       try {
-        const savedStudent = JSON.parse(localStorage.getItem('smcoaa_voterSession'));
-
-        if (!savedStudent || !savedStudent.set || !savedStudent.sn) {
-          setError('No voter data. Please sign in.');
+        const savedStudent = JSON.parse(localStorage.getItem('smcoaa_voterSession') || 'null');
+        if (!savedStudent || !savedStudent.sn || !savedStudent.accessToken) {
+          setError('No valid voter session. Please sign in.');
           setLoading(false);
           return;
         }
-        setStudent(savedStudent);
 
-        // 1. Live Fetch: Query Firestore directly for the live status of the student
-        try {
-          const liveRes = await fetch('/api/student-login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username: `set of ${savedStudent.set}`, password: String(savedStudent.sn) })
-          });
-          if (liveRes.ok) {
-            const liveData = await liveRes.json();
-            if (liveData.member) {
-              const liveHasVoted = Boolean(liveData.member.hasVoted);
-              setHasVoted(liveHasVoted);
-              // Clean up stale local cache if Firestore is reset
-              if (!liveHasVoted) {
-                localStorage.removeItem(`smcoaa_voted_${savedStudent.set}-${savedStudent.sn}`);
-              } else {
-                localStorage.setItem(`smcoaa_voted_${savedStudent.set}-${savedStudent.sn}`, 'true');
-              }
-              setStudent({ ...savedStudent, ...liveData.member });
-            }
-          } else if (liveRes.status === 404) {
-            // Student was deleted from Firestore
-            localStorage.removeItem('smcoaa_voterSession');
-            localStorage.removeItem(`smcoaa_voted_${savedStudent.set}-${savedStudent.sn}`);
-            
-            setError('Voter record was not found. Please check your set and S/N.');
-            setLoading(false);
-            return;
-          }
-        } catch (liveErr) {
-          // Fallback only if device is completely offline
-          const votedKey = `smcoaa_voted_${savedStudent.set}-${savedStudent.sn}`;
-          const votedStatus = savedStudent.hasVoted === true || localStorage.getItem(votedKey) === 'true';
-          setHasVoted(votedStatus);
+        // The signed server session is checked against the private Firestore
+        // voter record on every dashboard load. Phone numbers never go to client storage.
+        const liveRes = await fetch('/api/student?action=verifyVoterSession', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${savedStudent.accessToken}` },
+          body: '{}',
+        });
+        const liveData = await liveRes.json().catch(() => ({}));
+        if (!liveRes.ok || !liveData.success || !liveData.member) {
+          localStorage.removeItem('smcoaa_voterSession');
+          setError(liveData.message || 'Your voter session expired. Please sign in again.');
+          setLoading(false);
+          return;
         }
+        const currentStudent = { ...savedStudent, ...liveData.member };
+        setStudent(currentStudent);
+        setHasVoted(Boolean(currentStudent.hasVoted));
+        const votedKey = `smcoaa_voted_${currentStudent.sn}`;
+        if (currentStudent.hasVoted) localStorage.setItem(votedKey, 'true');
+        else localStorage.removeItem(votedKey);
 
         // 2. Fetch public ballot data through the server API. The API uses the
         // Firebase Admin SDK, so Firestore can keep deny-all client rules.
@@ -294,18 +277,14 @@ export default function StudentDashboard() {
     try {
       const res = await fetch('/api/vote', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          set: student.set,
-          sn: student.sn,
-          candidateIds: voteIds
-        }),
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${student.accessToken}` },
+        body: JSON.stringify({ candidateIds: voteIds }),
       });
       const data = await res.json().catch(() => ({}));
 
       // 409 = already voted (server-side truth) — sync local state and stop
       if (res.status === 409) {
-        localStorage.setItem(`smcoaa_voted_${student.set}-${student.sn}`, 'true');
+        localStorage.setItem(`smcoaa_voted_${student.sn}`, 'true');
         const saved = JSON.parse(localStorage.getItem('smcoaa_voterSession') || '{}');
         saved.hasVoted = true;
         localStorage.setItem('smcoaa_voterSession', JSON.stringify(saved));
@@ -340,7 +319,7 @@ export default function StudentDashboard() {
       );
       setCandidates(updated);
 
-      localStorage.setItem(`smcoaa_voted_${student.set}-${student.sn}`, 'true');
+      localStorage.setItem(`smcoaa_voted_${student.sn}`, 'true');
       const saved = JSON.parse(localStorage.getItem('smcoaa_voterSession') || '{}');
       saved.hasVoted = true;
       localStorage.setItem('smcoaa_voterSession', JSON.stringify(saved));
@@ -611,7 +590,7 @@ export default function StudentDashboard() {
           })()}
           <hr style={{ width: '80px', borderColor: '#341D61', margin: '20px auto' }} />
           <p style={{ fontSize: '18px', color: '#21143D' }}>Welcome, {student.name}</p>
-          <p style={{ color: '#6b6472', marginTop: '8px' }}>{`Set of ${student.set} · S/N ${student.sn}`}</p>
+          <p style={{ color: '#6b6472', marginTop: '8px' }}>{`S/N ${student.sn}`}</p>
           {showSchedule && scheduleDate && (
             <p style={{ color: '#64748b', marginTop: '16px' }}>Scheduled: {scheduleDate} at {scheduleTime || 'TBA'}</p>
           )}
@@ -639,7 +618,7 @@ export default function StudentDashboard() {
 
       {/* Student Info */}
       <div style={{ textAlign: 'center', padding: '20px 16px 8px', color: '#21143D', fontSize: '16px' }}>
-        Welcome, <strong>{student.name}</strong> — {`Set of ${student.set} · S/N ${student.sn}`}
+        Welcome, <strong>{student.name}</strong> — {`S/N ${student.sn}`}
       </div>
 
       {/* Info Bar */}

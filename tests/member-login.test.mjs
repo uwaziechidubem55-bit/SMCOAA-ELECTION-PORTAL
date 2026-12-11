@@ -1,31 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MEMBERS } from '../src/config/members.js';
-import { normaliseSet, normaliseSn, parseLogin, memberDocId, validateMember } from '../src/utils/memberHelpers.js';
+import { normaliseSn, normalisePhone, parseLogin, memberDocId, isEligibleMember, publicMember } from '../src/utils/memberHelpers.js';
 
-test('fixed voter roll contains 349 valid unique set/SN records', () => {
-  assert.equal(MEMBERS.length, 349);
-  const ids = new Set();
-  for (const member of MEMBERS) {
-    assert.deepEqual(validateMember(member), []);
-    ids.add(memberDocId(member));
-  }
-  assert.equal(ids.size, 349);
-});
-test('set username accepts case/spacing variants but requires four-digit year', () => {
-  assert.equal(normaliseSet(' SET   OF 1990 '), 1990);
-  assert.equal(normaliseSet('1990'), 1990);
-  assert.equal(normaliseSet('set 1990'), null);
-  assert.equal(normaliseSet('nineteen ninety'), null);
-});
-test('S/N password is an integer in the fixed roll range format', () => {
+test('S/N accepts valid serials only and maps to a serial-keyed document', () => {
   assert.equal(normaliseSn(' 001 '), 1);
-  assert.equal(normaliseSn('0'), 0);
+  assert.equal(normaliseSn('0'), null);
+  assert.equal(normaliseSn('1000'), null);
   assert.equal(normaliseSn('1.2'), null);
-  assert.equal(normaliseSn('abc'), null);
+  assert.equal(memberDocId(1), '1');
 });
-test('login resolves member key without asking for a name or generating a PIN', () => {
-  assert.deepEqual(parseLogin('set of 1990', '1'), { set: 1990, sn: 1 });
-  assert.equal(memberDocId(parseLogin('set of 1990', '1')), '1990-1');
-  assert.equal(parseLogin('set of 1990', ''), null);
+test('login requires S/N and a phone number that normalizes to digits', () => {
+  assert.deepEqual(parseLogin('1', '+234 801 234 5678'), { sn: 1, phone: '2348012345678' });
+  assert.equal(normalisePhone('0801-234-5678'), '08012345678');
+  assert.equal(parseLogin('1', ''), null);
+  assert.equal(parseLogin('bad', '08012345678'), null);
+});
+test('only explicit YES records with usable phone/name are eligible', () => {
+  const base = { sn: 1, name: 'Ada Obi', phoneNumber: '08012345678' };
+  assert.equal(isEligibleMember({ ...base, eligibilityStatus: 'YES' }), true);
+  assert.equal(isEligibleMember({ ...base, eligibilityStatus: '' }), false);
+  assert.equal(isEligibleMember({ ...base, eligibilityStatus: 'ELECTORAL OFFICER' }), false);
+});
+test('public member payload omits phone and register details', () => {
+  const payload = publicMember({ sn: 1, name: 'Ada Obi', phoneNumber: '08012345678', eligibilityStatus: 'YES', hasVoted: false }, 'signed');
+  assert.deepEqual(payload, { name: 'Ada Obi', sn: 1, hasVoted: false, accessToken: 'signed' });
 });

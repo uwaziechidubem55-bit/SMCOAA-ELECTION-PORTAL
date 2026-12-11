@@ -29,15 +29,22 @@ function getAnonId() {
   }
 }
 
-// A logged-in student also says who they are (set and S/N only), so the
-// Super Admin's online list can show the person instead of a random code.
+// A logged-in student sends a signed session; the server resolves its S/N
+// so the Super Admin's online list can show the person instead of a random code.
 function voterIdentity() {
   try {
     const session = JSON.parse(localStorage.getItem('smcoaa_voterSession') || 'null');
-    return session ? `${session.set}-${session.sn}` : '';
+    return session?.sn ? String(session.sn) : '';
   } catch (e) {
     return '';
   }
+}
+
+function voterToken() {
+  try {
+    const session = JSON.parse(localStorage.getItem('smcoaa_voterSession') || 'null');
+    return session?.accessToken || '';
+  } catch (e) { return ''; }
 }
 
 async function ping(page, anonId) {
@@ -45,7 +52,7 @@ async function ping(page, anonId) {
     const role = detectRole();
     await fetch('/api/student?action=presence', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(role === 'voter' && voterToken() ? { 'Authorization': `Bearer ${voterToken()}` } : {}) },
       body: JSON.stringify({ anonId, page, role, memberId: role === 'voter' ? voterIdentity() : '' }),
     });
   } catch (e) { /* offline — ignore. Monitoring must NEVER break the site */ }

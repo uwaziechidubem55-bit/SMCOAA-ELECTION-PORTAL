@@ -51,7 +51,11 @@ const superAdmin = (action, body = {}) => call(adminHandler, {
   body: { action, ...body },
   headers: { authorization: 'Bearer ' + token('admin'), 'x-super-token': token('super') },
 });
-const vote = (body) => call(voteHandler, { body });
+const voterToken = (sn = 1) => {
+  const now = Math.floor(Date.now() / 1000);
+  return signToken({ role: 'voter', sn, iat: now, exp: now + 3600 }, process.env.SERVER_SESSION_SECRET);
+};
+const vote = (body, sn = 1) => call(voteHandler, { body, headers: { authorization: `Bearer ${voterToken(sn)}` } });
 
 // What the admin would type (Nigerian time) for a moment `ms`.
 const wat = (ms) => {
@@ -66,12 +70,12 @@ const window = (startInHours, endInHours) => {
   return { year: '2026/2027', startDate: s.date, startTime: s.time, endDate: e.date, endTime: e.time, isActive: false };
 };
 
-const ADA = { name: 'Ada Obi', sex: 'Female', set: 1990, sn: 1, hasVoted: false };
-const BEN = { name: 'Ben Eze', sex: 'Male', set: 1991, sn: 1, hasVoted: false };
+const ADA = { name: 'Ada Obi', sn: 1, phoneNumber: '08012345678', eligibilityStatus: 'YES', hasVoted: false };
+const BEN = { name: 'Ben Eze', sn: 2, phoneNumber: '08012345679', eligibilityStatus: 'YES', hasVoted: false };
 
 function seedPeople() {
-  db.seed('members/1990-1', ADA);
-  db.seed('members/1991-1', BEN);
+  db.seed('members/1', ADA);
+  db.seed('members/2', BEN);
   db.seed('candidates/c1', { name: 'Chidi', position: 'President', votes: 0 });
   db.seed('candidates/c2', { name: 'Ngozi', position: 'President', votes: 0 });
 }
@@ -276,7 +280,7 @@ test('vote BEFORE the start time is refused and nothing is recorded', async () =
   assert.equal(res.body.phase, 'upcoming');
   assert.match(res.body.message, /not started/i);
   assert.equal(db.read('candidates/c1').votes, 0);
-  assert.equal(db.read('members/1990-1').hasVoted, false);
+  assert.equal(db.read('members/1').hasVoted, false);
 });
 
 test('vote while the election is live is accepted exactly as before', async () => {
@@ -288,7 +292,7 @@ test('vote while the election is live is accepted exactly as before', async () =
   assert.equal(res.body.success, true);
   assert.equal(db.read('candidates/c1').votes, 1);
   assert.equal(db.read('candidates/c2').votes, 0);
-  assert.equal(db.read('members/1990-1').hasVoted, true);
+  assert.equal(db.read('members/1').hasVoted, true);
 
   const again = await adaVote();
   assert.equal(again.statusCode, 409, 'one person, one vote — unchanged');
@@ -338,8 +342,8 @@ test('switched on with no dates at all: voting works (as before)', async () => {
 test('the live vote endpoint rejects requests without set/S/N credentials', async () => {
   seedPeople();
   await activateElection();
-  const res = await vote({ candidateIds: ['c1'] });
-  assert.equal(res.statusCode, 400);
+  const res = await call(voteHandler, { body: { candidateIds: ['c1'] } });
+  assert.equal(res.statusCode, 401);
   assert.equal(db.read('candidates/c1').votes, 0);
 });
 
@@ -429,40 +433,40 @@ test('saving other main settings still works and is not disturbed', async () => 
 // 7. Fixed-roll voter access and presence — no registration, names or PINs.
 test('voter login resolves the fixed member by set and S/N and records an audit entry', async () => {
   seedPeople();
-  const response = await student('login', { username: 'set of 1990', password: '1' });
+  const response = await student('login', { sn: '1', phoneNumber: '08012345678' });
   assert.equal(response.statusCode, 200);
   assert.equal(response.headers['Cache-Control'], 'no-store, max-age=0');
   assert.equal(response.headers.Pragma, 'no-cache');
-  assert.deepEqual(response.body.member, { name: 'Ada Obi', sex: 'Female', set: 1990, sn: 1, hasVoted: false });
+  assert.deepEqual(response.body.member, { name: 'Ada Obi', sn: 1, hasVoted: false, accessToken: response.body.member.accessToken });
   const audit = db.list('auditLogs').find(row => row.action === 'VOTER_LOGIN');
-  assert.equal(audit.actor, '1990-1');
-  assert.deepEqual(audit.details, { set: 1990, sn: 1 });
+  assert.equal(audit.actor, '1');
+  assert.deepEqual(audit.details, { sn: 1 });
 });
 
 test('voter login has a global per-IP ceiling even when an attacker rotates set names', async () => {
   db.reset();
   let last;
   for (let i = 0; i < 51; i += 1) {
-    last = await student('login', { username: `unknown-set-${i}`, password: 'x' });
+    last = await student('login', { sn: String(i + 50), phoneNumber: '08012345678' });
   }
   assert.equal(last.statusCode, 429);
 });
 
 test('voter login rejects non-members and registration actions are not available', async () => {
   seedPeople();
-  const missing = await student('login', { username: 'set of 1990', password: '2' });
-  assert.equal(missing.statusCode, 404);
+  const missing = await student('login', { sn: '1', phoneNumber: '08099999999' });
+  assert.equal(missing.statusCode, 403);
   const registration = await student('register', { name: 'Not allowed', username: 'set of 2020', password: '1' });
   assert.equal(registration.statusCode, 400);
 });
 
 test('online presence resolves a voter from the fixed member roll and never trusts a visitor identity', async () => {
   seedPeople();
-  await student('presence', { anonId: 'pabc123', page: '/student', role: 'voter', memberId: '1990-1' });
+  await call(studentHandler, { query: { action: 'presence' }, body: { anonId: 'pabc123', page: '/student', role: 'voter', memberId: '999' }, headers: { authorization: `Bearer ${voterToken(1)}` } });
   const listed = await superAdmin('superStats');
   const voter = listed.body.stats.online.list.find(row => row.id === 'pabc123');
   assert.equal(voter.name, 'Ada Obi');
-  assert.equal(voter.set, 1990);
+  assert.equal(voter.sn, 1);
   await student('presence', { anonId: 'pvisitor9', page: '/', role: 'visitor', memberId: '1990-1' });
   const visitor = db.read('presence/pvisitor9');
   assert.equal(visitor.memberId, '');
@@ -494,13 +498,13 @@ test('Admin can find a member S/N by name without opening the fixed roll publicl
   assert.equal(short.statusCode, 400);
   const found = await admin('findMemberSnByName', { name: '  ADA   OBI ' });
   assert.equal(found.statusCode, 200);
-  assert.deepEqual(found.body.items, [{ name: 'Ada Obi', set: 1990, sn: 1, sex: 'Female' }]);
+  assert.deepEqual(found.body.items, [{ name: 'Ada Obi', sn: 1 }]);
   assert.equal(db.list('auditLogs').some(row => row.action === 'MEMBER_SN_LOOKUP'), true);
 });
 
 test('audit verification is Super Admin-only and returns aggregate, identity-safe results', async () => {
   seedPeople();
-  db.seed('members/1990-1', { ...ADA, hasVoted: true });
+  db.seed('members/1', { ...ADA, hasVoted: true });
   db.seed('candidates/c1', { name: 'Chidi', position: 'President', votes: 1 });
   db.seed('auditLogs/vote-audit', { actor: '1990-1', action: 'VOTE_CAST', at: new Date().toISOString(), details: { name: 'Ada Obi', sn: 1 } });
   const denied = await admin('superAuditVerification');
@@ -532,11 +536,10 @@ test('Landing maintenance override is Super Admin-controlled and public status s
 
 test('Super Admin login history contains voter roll fields, not matric or registration data', async () => {
   seedPeople();
-  await student('login', { username: 'set of 1990', password: '1' });
+  await student('login', { sn: '1', phoneNumber: '08012345678' });
   const response = await superAdmin('superLogins');
   assert.equal(response.statusCode, 200);
   assert.equal(response.body.items[0].name, 'Ada Obi');
-  assert.equal(response.body.items[0].set, 1990);
-  assert.equal(response.body.items[0].sn, 1);
+    assert.equal(response.body.items[0].sn, 1);
   assert.equal(response.body.items[0].matric, undefined);
 });

@@ -383,7 +383,7 @@ export default function SuperAdminDashboard() {
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
   const [maintenanceMessage, setMaintenanceMessage] = useState('');
 
-  // ── Voter logins from the fixed membership roll ──
+  // ── Voter logins resolved from the private, S/N-keyed eligibility register ──
   const [loginRows, setLoginRows] = useState([]);
   const [loginsNextBefore, setLoginsNextBefore] = useState(null);
   const [loginsBusy, setLoginsBusy] = useState(false);

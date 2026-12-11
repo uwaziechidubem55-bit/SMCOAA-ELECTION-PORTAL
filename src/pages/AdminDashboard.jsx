@@ -142,10 +142,10 @@ const generateAutoReply = (msg) => {
   const text = String(msg.message || '').toLowerCase();
   const header = `Thank you for contacting the St. Michael's College, Oleh Alumni Association Election Portal.\n\n`;
   if (/vote|election|ballot|cast/i.test(text)) {
-    return `${header}Voters sign in with their set username and S/N password. They may select one candidate in each position and submit their ballot during the scheduled election period.\n\nThe portal records and tallies votes by position.`;
+    return `${header}Eligible voters sign in with their S/N and registered phone number. They may select one candidate in each position and submit their ballot during the scheduled election period.\n\nThe portal records and tallies votes by position.`;
   }
   if (/login|password|s\/n|serial|set of/i.test(text)) {
-    return `${header}Use your set as the username (for example, set of 1990) and your S/N as the password. Your name and other membership details come from the code roll; you do not need to enter your name.`;
+    return `${header}Enter your S/N and the phone number registered on the voter roll. Only members marked YES in Eligible Voters can sign in. If your S/N is inactive, contact the Election Officer.`;
   }
   if (/candidate|position|contest/i.test(text)) {
     return `${header}Please contact the Election administrators for candidate and position information.`;
@@ -461,22 +461,6 @@ export default function AdminDashboard() {
     }
   };
 
-  const seedFixedRoster = async () => {
-    const confirmed = window.confirm('Add any missing members from the current fixed voter roll? Existing member records and vote states will not be changed.');
-    if (!confirmed || rosterBusy) return;
-    setRosterBusy(true);
-    setRosterMessage({ type: '', text: '' });
-    try {
-      const result = await adminApi('seedFixedRoster');
-      setRosterMessage({ type: 'success', text: `Complete: ${result.created} added; ${result.alreadyPresent} already existed. Existing vote records were preserved.` });
-      await loadAllData(false);
-    } catch (error) {
-      setRosterMessage({ type: 'error', text: error.message || 'Could not load the fixed voter roll.' });
-    } finally {
-      setRosterBusy(false);
-    }
-  };
-
   const previewRosterCsv = async (file) => {
     setRosterCsv('');
     setRosterPreview(null);
@@ -491,7 +475,7 @@ export default function AdminDashboard() {
       const result = await adminApi('previewMemberImport', { csvText });
       setRosterCsv(csvText);
       setRosterPreview(result.preview);
-      setRosterMessage({ type: 'success', text: `Validated ${result.preview.total} rows. ${result.preview.toCreate} new members will be added; ${result.preview.alreadyPresent} existing IDs will be skipped.` });
+      setRosterMessage({ type: 'success', text: `Validated ${result.preview.total} rows: ${result.preview.eligible} explicitly eligible and ${result.preview.inactive} held inactive. ${result.preview.toCreate} new S/N records will be added; ${result.preview.alreadyPresent} existing S/Ns will be skipped.` });
     } catch (error) {
       setRosterMessage({ type: 'error', text: error.message || 'CSV validation failed. No records were written.' });
     }
@@ -499,13 +483,13 @@ export default function AdminDashboard() {
 
   const importRosterCsv = async () => {
     if (!rosterCsv || !rosterPreview || rosterBusy) return;
-    const confirmed = window.confirm(`Add ${rosterPreview.toCreate} new member(s)? Existing records, including hasVoted, will not be changed. No records are deleted.`);
+    const confirmed = window.confirm(`Add ${rosterPreview.toCreate} new voter record(s)? Only rows marked YES will be active. Blank/void S/N rows are ignored. Existing records and vote states will not be changed.`);
     if (!confirmed) return;
     setRosterBusy(true);
     setRosterMessage({ type: '', text: '' });
     try {
       const result = await adminApi('importMemberCsv', { csvText: rosterCsv });
-      setRosterMessage({ type: 'success', text: `Import complete: ${result.created} added; ${result.alreadyPresent} existing IDs skipped. Existing member documents and vote states were preserved.` });
+      setRosterMessage({ type: 'success', text: `Import complete: ${result.created} added; ${result.alreadyPresent} existing S/N records skipped. Existing records and vote states were preserved.` });
       setRosterCsv('');
       setRosterPreview(null);
       const input = document.getElementById('member-roster-csv');
@@ -1009,13 +993,13 @@ export default function AdminDashboard() {
         {activeView === 'member-lookup' && (
           <div style={cardStyle}>
             <h2 style={{ color: '#341D61', marginBottom: 8 }}>🔎 Find Member S/N</h2>
-            <p style={{ color: '#666', fontSize: 14 }}>Admin-only lookup in the fixed membership roll. Enter a member's name; matching name, set, and S/N will appear. This does not create or edit member records.</p>
+            <p style={{ color: '#666', fontSize: 14 }}>Admin-only search of the private voter register. Enter a member's name to find the matching S/N. Phone numbers are not shown in search results.</p>
             <form onSubmit={handleFindMemberSn} style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
               <input value={memberNameQuery} onChange={e => setMemberNameQuery(e.target.value)} maxLength={100} minLength={3} required style={{ ...inputStyle, flex: '1 1 260px', marginBottom: 0 }} placeholder="Enter member name" aria-label="Member name to search" />
               <button type="submit" disabled={memberLookupBusy || memberNameQuery.trim().length < 3} style={{ ...btnPrimary, opacity: memberLookupBusy ? 0.65 : 1 }}>{memberLookupBusy ? 'Searching…' : 'Find S/N'}</button>
             </form>
             {memberLookupMsg && <p role="status" style={{ color: '#6b6472', marginTop: 14 }}>{memberLookupMsg}</p>}
-            {memberLookupResults.length > 0 && <div style={{ marginTop: 16, overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}><thead><tr>{['Name', 'Set', 'S/N', 'Sex'].map(label => <th key={label} style={{ padding: 10, background: '#f4f0fa', color: '#341D61' }}>{label}</th>)}</tr></thead><tbody>{memberLookupResults.map((member, index) => <tr key={`${member.set}-${member.sn}-${index}`}><td style={{ padding: 10, borderBottom: '1px solid #eee' }}>{member.name}</td><td style={{ padding: 10, borderBottom: '1px solid #eee' }}>{member.set}</td><td style={{ padding: 10, borderBottom: '1px solid #eee', fontWeight: 700 }}>{member.sn}</td><td style={{ padding: 10, borderBottom: '1px solid #eee' }}>{member.sex || '—'}</td></tr>)}</tbody></table></div>}
+            {memberLookupResults.length > 0 && <div style={{ marginTop: 16, overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}><thead><tr>{['Name', 'S/N'].map(label => <th key={label} style={{ padding: 10, background: '#f4f0fa', color: '#341D61' }}>{label}</th>)}</tr></thead><tbody>{memberLookupResults.map((member, index) => <tr key={`${member.sn}-${index}`}><td style={{ padding: 10, borderBottom: '1px solid #eee' }}>{member.name}</td><td style={{ padding: 10, borderBottom: '1px solid #eee', fontWeight: 700 }}>{member.sn}</td></tr>)}</tbody></table></div>}
           </div>
         )}
 
@@ -1023,20 +1007,15 @@ export default function AdminDashboard() {
           <div style={cardStyle}>
             <h2 style={{ color: '#341D61', marginBottom: 8 }}>📥 Voter Roll Import</h2>
             <p style={{ color: '#555', lineHeight: 1.55 }}>
-              Add the existing fixed roll or later members through this Admin-only server API. Imports are add-only: existing member documents are skipped, never overwritten or deleted, and their <code>hasVoted</code> state is never changed. Every imported record starts with <code>hasVoted: false</code>.
+              Import the current eligibility register through this admin-only server API. Imports are add-only: existing S/N records are skipped and never overwritten or deleted; existing <code>hasVoted</code> state is preserved. Only rows marked <code>YES</code> in Eligible Voters are activated. Blank/void S/N rows are ignored; rows without an S/N cannot be imported.
             </p>
-            <div style={{ background: '#f4f0fa', border: '1px solid #e5e1ec', borderRadius: 10, padding: 14, marginBottom: 16 }}>
-              <strong style={{ color: '#341D61' }}>Step 1 · Load current fixed voter roll</strong>
-              <p style={{ margin: '6px 0 12px', color: '#5b5663', fontSize: 14 }}>This adds only missing records from the project’s fixed roll. It is safe to retry; existing records and votes are preserved.</p>
-              <button onClick={seedFixedRoster} disabled={rosterBusy} style={{ ...btnPrimary, opacity: rosterBusy ? 0.65 : 1 }}>{rosterBusy ? 'Working…' : 'Load missing fixed-roll members'}</button>
-            </div>
             <div style={{ border: '1px solid #e5e1ec', borderRadius: 10, padding: 14 }}>
-              <strong style={{ color: '#341D61' }}>Step 2 · Add future members from CSV</strong>
-              <p style={{ margin: '6px 0 12px', color: '#5b5663', fontSize: 14 }}>CSV headers must be <code>Set,S/N,Name,Sex</code>. Allowed Sex values: Male, Female, Not specified, Prefer not to say. Maximum 1,000 rows and 1 MB per import.</p>
-              <a href={`data:text/csv;charset=utf-8,${encodeURIComponent('Set,S/N,Name,Sex\n2026,1,Example Member,Male\n')}`} download="SMCOAA-member-import-template.csv" style={{ color: '#341D61', fontWeight: 700 }}>Download CSV template</a>
+              <strong style={{ color: '#341D61' }}>Import the eligibility register CSV</strong>
+              <p style={{ margin: '6px 0 12px', color: '#5b5663', fontSize: 14 }}>Required headers: <code>S/N,Member Name,Phone Number</code>. Optional register fields: <code>Registration Date,Payment of Dues,Eligible Voters</code>. Only explicit YES rows are active; other statuses remain inactive for review. Maximum 1,000 rows and 1 MB per import.</p>
+              <a href={`data:text/csv;charset=utf-8,${encodeURIComponent('S/N,Member Name,Phone Number,Registration Date,Payment of Dues,Eligible Voters\n1,Example Member,08000000000,10/11/2026,YES,YES\n')}`} download="SMCOAA-voter-register-template.csv" style={{ color: '#341D61', fontWeight: 700 }}>Download CSV template</a>
               <label htmlFor="member-roster-csv" style={{ display: 'block', marginTop: 14, marginBottom: 8, fontWeight: 700, color: '#332b3e' }}>Choose a member CSV file</label>
               <input id="member-roster-csv" type="file" accept=".csv,text/csv" disabled={rosterBusy} onChange={e => previewRosterCsv(e.target.files?.[0])} />
-              {rosterPreview && <p style={{ color: '#332b3e', margin: '12px 0' }}>Preview: {rosterPreview.total} valid row(s); {rosterPreview.toCreate} new; {rosterPreview.alreadyPresent} existing Set/S/N IDs will be skipped.</p>}
+              {rosterPreview && <p style={{ color: '#332b3e', margin: '12px 0' }}>Preview: {rosterPreview.total} valid row(s); {rosterPreview.eligible} active by explicit YES; {rosterPreview.inactive} inactive; {rosterPreview.toCreate} new; {rosterPreview.alreadyPresent} existing S/Ns will be skipped.</p>}
               <button onClick={importRosterCsv} disabled={rosterBusy || !rosterPreview || rosterPreview.toCreate < 1} style={{ ...btnPrimary, marginTop: 12, opacity: rosterBusy || !rosterPreview || rosterPreview.toCreate < 1 ? 0.55 : 1 }}>{rosterBusy ? 'Working…' : 'Confirm and add new members'}</button>
             </div>
             {rosterMessage.text && <div role="status" style={{ marginTop: 14, padding: 12, borderRadius: 8, background: rosterMessage.type === 'error' ? '#fee2e2' : '#ecfdf3', color: rosterMessage.type === 'error' ? '#b91c1c' : '#166534', fontWeight: 700 }}>{rosterMessage.text}</div>}

@@ -5,7 +5,8 @@ import { writeAudit } from './_audit.js';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getElectionStatus } from './_election.js';
 import { positionKey, positionLabel } from './_positions.js';
-import { normaliseSn, normaliseSet, memberDocId } from '../src/utils/memberHelpers.js';
+import { verifyToken } from './_session.js';
+import { isEligibleMember, normaliseSn, memberDocId } from '../src/utils/memberHelpers.js';
 
 // Far more choices than any real ballot has positions; stops one request from
 // asking the database for thousands of candidates.
@@ -23,9 +24,11 @@ async function handler(req, res) {
     return res.status(405).json({ success: false, message: 'Method not allowed' });
   }
 
-  const { set: rawSet, sn: rawSn, candidateId, candidateIds } = req.body || {};
-  const set = normaliseSet(rawSet);
-  const sn = normaliseSn(rawSn);
+  const authorization = req.headers.authorization || '';
+  const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+  const session = verifyToken(token, process.env.SERVER_SESSION_SECRET || '');
+  const sn = session?.role === 'voter' ? normaliseSn(session.sn) : null;
+  const { candidateId, candidateIds } = req.body || {};
 
   // Support both multi-position array of candidateIds or single candidateId
   let voteIds = [];
@@ -35,8 +38,11 @@ async function handler(req, res) {
     voteIds = [candidateId];
   }
 
-  if (set === null || sn === null || voteIds.length === 0) {
-    return res.status(400).json({ success: false, message: 'set, S/N and candidate selections are required' });
+  if (sn === null) {
+    return res.status(401).json({ success: false, message: 'Your voter session expired. Please sign in again.' });
+  }
+  if (voteIds.length === 0) {
+    return res.status(400).json({ success: false, message: 'Choose at least one candidate.' });
   }
 
   const db = getAdminDb();
@@ -54,7 +60,7 @@ async function handler(req, res) {
     return res.status(403).json({ success: false, code: 'ELECTION_NOT_LIVE', phase: election.phase, message });
   }
 
-  const docId = memberDocId(set, sn);
+  const docId = memberDocId(sn);
   const sRef = db.doc(`members/${docId}`);
 
   const studentSnap = await sRef.get();
@@ -62,8 +68,8 @@ async function handler(req, res) {
     return res.status(404).json({ success: false, message: 'Member record not found.' });
   }
   const member = studentSnap.data();
-  if (Number(member.set) !== set || Number(member.sn) !== sn) {
-    return res.status(404).json({ success: false, message: 'Member record not found.' });
+  if (Number(member.sn) !== sn || !isEligibleMember(member)) {
+    return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This S/N is not active. Please contact the Election Officer.' });
   }
   if (member.hasVoted) {
     return res.status(409).json({ success: false, message: 'You have already voted.' });
@@ -101,7 +107,10 @@ async function handler(req, res) {
   try {
     await db.runTransaction(async (tx) => {
       const fresh = await tx.get(sRef);
-      if (fresh.exists && fresh.data().hasVoted) {
+      if (!fresh.exists || !isEligibleMember(fresh.data() || {})) {
+        throw new Error('VOTER_NOT_ACTIVE');
+      }
+      if (fresh.data().hasVoted) {
         throw new Error('ALREADY_VOTED');
       }
 
@@ -122,11 +131,13 @@ async function handler(req, res) {
     if (e.message === 'ALREADY_VOTED') {
       return res.status(409).json({ success: false, message: 'You have already voted.' });
     }
+    if (e.message === 'VOTER_NOT_ACTIVE') {
+      return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This S/N is not active. Please contact the Election Officer.' });
+    }
     throw e;
   }
 
-  const voter = studentSnap.data() || {};
-  await writeAudit({ db, actor: docId, action: 'VOTE_CAST', details: { positions: voteIds.length, name: voter.name || '', set, sn } });
+  await writeAudit({ db, actor: String(sn), action: 'VOTE_CAST', details: { positions: voteIds.length, sn } });
   return res.status(200).json({ success: true, message: 'Votes recorded successfully!' });
 }
 

@@ -5,23 +5,23 @@ import { writeAudit } from './_audit.js';
 import { clientIp, consumeRateLimit, waitText } from './_ratelimit.js';
 import { getElectionStatus } from './_election.js';
 import { consumePresenceRateLimit, isSupabaseConfigured, upsertPresence } from './_supabase.js';
-
-import { parseLogin, memberDocId } from '../src/utils/memberHelpers.js';
+import { signToken, verifyToken } from './_session.js';
+import { isEligibleMember, parseLogin, memberDocId, normalisePhone, normaliseSn, publicMember } from '../src/utils/memberHelpers.js';
 
 const VOTER_LOGIN_PER_SET_LIMITS = [{ limit: 5, windowSec: 15 * 60 }];
 const VOTER_LOGIN_PER_IP_LIMITS = [{ limit: 50, windowSec: 15 * 60 }];
 
 async function login(req, res) {
-  const { username, password } = req.body || {};
-  const credentials = parseLogin(username, password);
+  const { sn: rawSn, phoneNumber: rawPhone } = req.body || {};
+  const credentials = parseLogin(rawSn, rawPhone);
   const db = getAdminDb();
   const ip = clientIp(req);
-  const setScope = credentials?.set ?? String(username || '').slice(0, 32);
-  const [ipGate, setGate] = await Promise.all([
+  const snScope = credentials?.sn ?? String(rawSn || '').slice(0, 32);
+  const [ipGate, snGate] = await Promise.all([
     consumeRateLimit(db, { scope: 'voter-login-ip', who: ip, rules: VOTER_LOGIN_PER_IP_LIMITS }),
-    consumeRateLimit(db, { scope: 'voter-login-set', who: `${ip}|${setScope}`, rules: VOTER_LOGIN_PER_SET_LIMITS }),
+    consumeRateLimit(db, { scope: 'voter-login-sn', who: `${ip}|${snScope}`, rules: VOTER_LOGIN_PER_SET_LIMITS }),
   ]);
-  const gate = !ipGate.ok ? ipGate : setGate;
+  const gate = !ipGate.ok ? ipGate : snGate;
   if (!gate.ok) {
     return res.status(429).json({
       success: false,
@@ -30,32 +30,45 @@ async function login(req, res) {
   }
   if (!credentials) {
     await writeAudit({ db, actor: 'voter-login', action: 'VOTER_LOGIN_FAILED', details: { reason: 'invalid_format' } });
-    return res.status(400).json({ success: false, message: 'Enter a set username and S/N password.' });
+    return res.status(400).json({ success: false, message: 'Enter your S/N and registered phone number.' });
   }
 
-  const id = memberDocId(credentials);
+  const id = memberDocId(credentials.sn);
   const snap = await db.doc(`members/${id}`).get();
-  if (!snap.exists) {
-    await writeAudit({ db, actor: id, action: 'VOTER_LOGIN_FAILED', details: { reason: 'no_matching_member' } });
-    return res.status(404).json({ success: false, message: 'Set or S/N does not match the membership roll.' });
+  const member = snap.exists ? (snap.data() || {}) : null;
+  const submittedPhone = normalisePhone(credentials.phone);
+  const registeredPhone = normalisePhone(member?.phoneNumber);
+  if (!member || Number(member.sn) !== credentials.sn || !isEligibleMember(member) || !submittedPhone || submittedPhone !== registeredPhone) {
+    await writeAudit({ db, actor: String(credentials.sn), action: 'VOTER_LOGIN_FAILED', details: { reason: 'inactive_or_mismatch' } });
+    return res.status(403).json({
+      success: false,
+      code: 'VOTER_NOT_ACTIVE',
+      message: 'This S/N is not active. Please contact the Election Officer.',
+    });
   }
-  const member = snap.data();
-  // The doc id and fields must agree; Firestore is the authority for voter access.
-  if (Number(member.set) !== credentials.set || Number(member.sn) !== credentials.sn || !member.name) {
-    await writeAudit({ db, actor: id, action: 'VOTER_LOGIN_FAILED', details: { reason: 'member_record_mismatch' } });
-    return res.status(404).json({ success: false, message: 'Set or S/N does not match the membership roll.' });
+
+  const sessionSecret = process.env.SERVER_SESSION_SECRET || '';
+  if (sessionSecret.length < 32) {
+    return res.status(500).json({ success: false, message: 'Voter access is temporarily unavailable. Please contact the Election Officer.' });
   }
-  await writeAudit({ db, actor: id, action: 'VOTER_LOGIN', details: { set: credentials.set, sn: credentials.sn } });
-  return res.status(200).json({
-    success: true,
-    member: {
-      name: member.name,
-      sex: member.sex || '',
-      set: credentials.set,
-      sn: credentials.sn,
-      hasVoted: Boolean(member.hasVoted),
-    },
-  });
+  const now = Math.floor(Date.now() / 1000);
+  const accessToken = signToken({ role: 'voter', sn: credentials.sn, iat: now, exp: now + 8 * 60 * 60 }, sessionSecret);
+  await writeAudit({ db, actor: String(credentials.sn), action: 'VOTER_LOGIN', details: { sn: credentials.sn } });
+  return res.status(200).json({ success: true, member: publicMember(member, accessToken) });
+}
+
+async function verifyVoterSession(req, res) {
+  const authorization = req.headers.authorization || '';
+  const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+  const session = verifyToken(token, process.env.SERVER_SESSION_SECRET || '');
+  const sn = session?.role === 'voter' ? normaliseSn(session.sn) : null;
+  if (sn === null) return res.status(401).json({ success: false, message: 'Your voter session expired. Please sign in again.' });
+  const snap = await getAdminDb().doc(`members/${memberDocId(sn)}`).get();
+  const member = snap.exists ? (snap.data() || {}) : null;
+  if (!member || Number(member.sn) !== sn || !isEligibleMember(member)) {
+    return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This S/N is not active. Please contact the Election Officer.' });
+  }
+  return res.status(200).json({ success: true, member: publicMember(member, token) });
 }
 
 // Public ballot data is intentionally limited to candidate display fields and
@@ -110,12 +123,16 @@ async function presence(req, res) {
   if (!gate.ok) return res.status(429).json({ success: false, message: 'Presence updates are temporarily limited.' });
   const now = new Date().toISOString();
   const requestedRole = String(role || 'visitor');
-  const safeRole = ['admin', 'staff', 'voter', 'visitor'].includes(requestedRole) ? requestedRole : 'visitor';
-  // A logged-in student may identify their set/SN to the server so the
-  // Super Admin can resolve active presence against the private voter roll.
-  const safeMemberId = safeRole === 'voter'
-    ? String(memberId || '').replace(/[^0-9-]/g, '').slice(0, 20)
-    : '';
+  let safeRole = ['admin', 'staff', 'voter', 'visitor'].includes(requestedRole) ? requestedRole : 'visitor';
+  let safeMemberId = '';
+  if (safeRole === 'voter') {
+    const authorization = req.headers.authorization || '';
+    const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+    const session = verifyToken(token, process.env.SERVER_SESSION_SECRET || '');
+    const sessionSn = session?.role === 'voter' ? normaliseSn(session.sn) : null;
+    if (sessionSn === null) safeRole = 'visitor';
+    else safeMemberId = String(sessionSn);
+  }
   if (isSupabaseConfigured()) {
     await upsertPresence({
       anonId: safeId,
@@ -165,6 +182,7 @@ async function handler(req, res) {
   const { action } = req.query; // set by vercel.json rewrites
   switch (action) {
     case 'login': return login(req, res);
+    case 'verifyVoterSession': return verifyVoterSession(req, res);
     case 'publicBallotData': return publicBallotData(req, res);
     case 'presence': return presence(req, res);
     case 'electionStatus': return electionStatus(req, res);

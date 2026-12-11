@@ -5,7 +5,6 @@ import { createHash } from 'crypto';
 import { writeAudit } from './_audit.js';
 import { deleteStalePresence, getPresenceSince, isSupabaseConfigured, listAllVoteAuditActors, listAudit } from './_supabase.js';
 import { electionEndStampFor, getElectionStatus } from './_election.js';
-import { MEMBERS } from '../src/config/members.js';
 import { addNewMembers, parseMemberCsv, previewMembers } from './_memberImport.js';
 
 let getAdminDb, verifyToken, signToken;
@@ -199,16 +198,6 @@ async function handler(req, res) {
           return res.status(400).json({ success: false, message: error.message || 'Member import failed validation.' });
         }
       }
-      case 'seedFixedRoster': {
-        try {
-          const result = await addNewMembers(db, MEMBERS);
-          try { await writeAudit({ db, actor: 'admin', action: 'FIXED_ROSTER_SEEDED', details: result }); }
-          catch (auditError) { console.warn('Fixed roster audit write failed:', auditError.message); }
-          return res.json({ success: true, ...result, note: 'Only missing fixed-roster records were added; existing records and vote states were not changed.' });
-        } catch (error) {
-          return res.status(400).json({ success: false, message: error.message || 'Fixed roster could not be loaded.' });
-        }
-      }
       case 'findMemberSnByName': {
         const query = typeof payload.name === 'string' ? payload.name.trim().replace(/\s+/g, ' ').toLocaleLowerCase() : '';
         if (query.length < 3 || query.length > 100) {
@@ -217,9 +206,9 @@ async function handler(req, res) {
         const snap = await db.collection('members').get();
         const items = snap.docs.map(d => ({ id: d.id, ...(d.data() || {}) }))
           .filter(member => typeof member.name === 'string' && member.name.toLocaleLowerCase().includes(query))
-          .sort((a, b) => Number(a.set) - Number(b.set) || Number(a.sn) - Number(b.sn))
+          .sort((a, b) => Number(a.sn) - Number(b.sn))
           .slice(0, 20)
-          .map(member => ({ name: member.name, set: member.set, sn: member.sn, sex: member.sex || '' }));
+          .map(member => ({ name: member.name, sn: member.sn }));
         await writeAudit({ db, actor: 'admin', action: 'MEMBER_SN_LOOKUP', details: { matches: items.length } });
         return res.json({ success: true, items });
       }
@@ -328,8 +317,8 @@ async function handler(req, res) {
         presenceList.forEach(p => {
           if (p.lastSeen && p.lastSeen >= twoMinAgo) {
             byPage[p.page || 'unknown'] = (byPage[p.page || 'unknown'] || 0) + 1;
-            const member = p.role === 'voter' && p.memberId ? membersById.get(p.memberId) : null;
-            const person = member ? { name: member.name || '', set: member.set || '', sn: member.sn || '', hasVoted: !!member.hasVoted } : null;
+            const member = p.role === 'voter' && p.memberId ? membersById.get(String(p.memberId)) : null;
+            const person = member ? { name: member.name || '', sn: member.sn || '', hasVoted: !!member.hasVoted } : null;
             online.push({
               id: p.id, page: p.page || 'unknown', role: p.role || 'visitor', lastSeen: p.lastSeen,
               ...(person || (p.role === 'voter' && p.memberId ? { memberId: String(p.memberId) } : {})),
@@ -374,7 +363,7 @@ async function handler(req, res) {
           : auditRows.docs.map(d => ({ id: d.id, ...d.data() }));
         const audit = auditSource.map(row => {
           const member = VOTER_ACTIONS.includes(row.action) ? membersById.get(String(row.actor || '')) : null;
-          const person = member ? { name: member.name || '', sex: member.sex || '', set: member.set || '', sn: member.sn || '', hasVoted: !!member.hasVoted } : null;
+          const person = member ? { name: member.name || '', sn: member.sn || '', hasVoted: !!member.hasVoted } : null;
           return person ? { ...row, person } : row;
         });
         const todayAudit = audit.filter(a => (a.at || '') >= dayStartIso);
@@ -464,7 +453,7 @@ async function handler(req, res) {
           const snap = await query.orderBy('at', 'desc').limit(limit).get();
           rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         }
-        const ids = [...new Set(rows.map(r => String(r.actor || '')).filter(id => /^\d{4}-\d+$/.test(id)))];
+        const ids = [...new Set(rows.map(r => String(r.actor || '')).filter(id => /^\d{1,3}$/.test(id)))];
         const found = await Promise.all(ids.map(id => db.doc(`members/${id}`).get()));
         const members = new Map();
         found.forEach((record, i) => { if (record.exists) members.set(ids[i], record.data() || {}); });
@@ -472,8 +461,8 @@ async function handler(req, res) {
           const member = members.get(String(row.actor || ''));
           return {
             id: row.id, at: row.at || '', type: 'login',
-            name: member?.name || '', sex: member?.sex || '',
-            set: member?.set || row.details?.set || '', sn: member?.sn || row.details?.sn || '',
+            name: member?.name || '',
+            sn: member?.sn || row.details?.sn || Number(row.actor) || '',
             hasVoted: Boolean(member?.hasVoted), votedAt: member?.votedAt || '', known: Boolean(member),
           };
         });

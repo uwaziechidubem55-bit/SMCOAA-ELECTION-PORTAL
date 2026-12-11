@@ -12,7 +12,7 @@ The API is authoritative for election timing. Admin settings use Nigerian local 
 
 ## Privacy / dashboard reporting
 
-Voter login history uses the fixed membership roll fields (name, sex, set, S/N). Registration, matriculation numbers and PINs are not part of the SMCOAA voter flow. Admin and Election View turnout endpoints return only `hasVoted` flags. Super Admin reporting is restricted to its two-session authorization.
+Voter login uses S/N and registered phone number matched server-side against the private eligibility register. Only records explicitly marked YES in Eligible Voters are active; blank and ELECTORAL OFFICER statuses are inactive. Phone numbers and register details are not returned to voter-facing browser code. Admin and Election View turnout endpoints return only `hasVoted` flags. Super Admin reporting is restricted to its two-session authorization.
 
 ## Tests
 
