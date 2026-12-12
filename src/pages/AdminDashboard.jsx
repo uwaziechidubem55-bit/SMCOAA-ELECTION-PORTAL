@@ -1421,7 +1421,7 @@ export default function AdminDashboard() {
                       textTransform: 'uppercase',
                       letterSpacing: '1px'
                     }}>
-                      FEDERAL UNIVERSITY OF PETROLEUM RESOURCES EFFURUN
+                      ST. MICHAEL'S COLLEGE, OLEH ALUMNI ASSOCIATION
                     </h1>
                     <h2 style={{
                       textAlign: 'center',
@@ -1523,12 +1523,12 @@ export default function AdminDashboard() {
                     <div style={{ marginTop: '40px', display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
                       <div style={{ textAlign: 'center', width: '40%' }}>
                         <div style={{ borderTop: '1px solid #341D61', paddingTop: '6px', marginTop: '30px' }}>
-                          Electoral Commission Chairman
+                          Chairman
                         </div>
                       </div>
                       <div style={{ textAlign: 'center', width: '40%' }}>
                         <div style={{ borderTop: '1px solid #341D61', paddingTop: '6px', marginTop: '30px' }}>
-                          Departmental Representative
+                          Electoral Officer
                         </div>
                       </div>
                     </div>
