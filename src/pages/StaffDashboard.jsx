@@ -42,7 +42,7 @@ export default function StaffDashboard() {
   const [members, setMembers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(false);
   const [lastUpdated, setLastUpdated] = useState('');
   const [currentTime, setCurrentTime] = useState('');
   const [search, setSearch] = useState('');            // Search / filter candidates
@@ -58,7 +58,7 @@ export default function StaffDashboard() {
   const [sortMode, setSortMode] = useState('votes-desc');      // 'votes-desc' | 'name-asc' | 'position'
   const [chipFilter, setChipFilter] = useState('all');         // 'all' | 'leading' | 'trailing' | 'unopposed'
   const [soundAlerts, setSoundAlerts] = useState(false);
-  const [refreshInterval, setRefreshInterval] = useState(12);  // seconds; 0 = off
+  const [refreshInterval, setRefreshInterval] = useState(1800);  // 30 minutes; manual refresh is the default
   const [tableCols, setTableCols] = useState({ rank: true, candidate: true, votes: true, share: true, status: true });
 
   const navigate = useNavigate();
@@ -825,7 +825,7 @@ export default function StaffDashboard() {
         </div>
         <div style={headerRightStyle}>
           <span style={timeStyle}>🕐 {currentTime}</span>
-          <button onClick={() => { setAutoRefresh(!autoRefresh); }} style={refreshBtnStyle} title={autoRefresh ? `Auto-refresh ON (every ${refreshInterval}s)` : 'Auto-refresh OFF'}>
+          <button onClick={() => { setAutoRefresh(!autoRefresh); }} style={refreshBtnStyle} title={autoRefresh ? `Auto-refresh ON (every ${Math.round(refreshInterval / 60)} min)` : 'Auto-refresh OFF'}>
             {autoRefresh ? '🔵 Live' : '⏸ Paused'}
           </button>
 
@@ -843,7 +843,7 @@ export default function StaffDashboard() {
                 <MenuRow icon="🔄" label="Refresh Now" onClick={() => { loadData(false); setHeaderMenuOpen(false); }} />
                 <MenuRow icon={isFullscreen ? '🗗' : '⛶'} label={isFullscreen ? 'Exit Screen' : 'Screen'} onClick={() => { toggleFullscreen(); setHeaderMenuOpen(false); }} />
                 <div style={{ padding: '8px 14px 4px', fontSize: '11px', color: '#888', textTransform: 'uppercase', letterSpacing: '0.5px', fontWeight: 700 }}>Auto-Refresh</div>
-                {[5, 10, 30].map(s => (
+                {[1800, 3600, 7200].map(s => (
                   <button key={s} onClick={() => { setRefreshInterval(s); setAutoRefresh(true); if (intervalRef.current) clearInterval(intervalRef.current); intervalRef.current = setInterval(() => loadData(false), s * 1000); setHeaderMenuOpen(false); }} style={{
                     display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                     width: '100%', padding: '8px 14px',
@@ -851,7 +851,7 @@ export default function StaffDashboard() {
                     border: 'none', cursor: 'pointer', fontSize: '13px',
                     color: refreshInterval === s ? '#341D61' : '#21143D',
                     fontWeight: refreshInterval === s ? 700 : 500,
-                  }}><span>🟢 Every {s}s</span>{refreshInterval === s && <span>✓</span>}</button>
+                  }}><span>🟢 Every {Math.round(s / 60)} min</span>{refreshInterval === s && <span>✓</span>}</button>
                 ))}
                 <button onClick={() => { if (intervalRef.current) clearInterval(intervalRef.current); setRefreshInterval(0); setAutoRefresh(false); setHeaderMenuOpen(false); }} style={{
                   display: 'flex', alignItems: 'center', justifyContent: 'space-between',

@@ -8,8 +8,7 @@ const MAX_PER_POSITION = 5;
 const MAX_PHOTO_KB = 500; // Max candidate photo size in KB (passport-photo size)
 const ALLOWED_PHOTO_TYPES = ['image/jpeg', 'image/jpg'];
 
-// Refresh protected database data without reloading or flashing the dashboard.
-const DATABASE_SYNC_INTERVAL_MS = 10000;
+// Admin data refresh is manual/on-demand to avoid repeatedly scanning the full voter roll.
 const EMPTY_ELECTION_SETTINGS = {
   year: '', startDate: '', startTime: '', endDate: '', endTime: '', isActive: false
 };
@@ -503,23 +502,9 @@ export default function AdminDashboard() {
   };
 
   useEffect(() => {
+    // One initial fetch. Admin data refreshes only when the admin explicitly
+    // reloads or performs an action, preventing repeated full-roster Firestore reads.
     loadAllData(true);
-
-    const syncIfVisible = () => {
-      if (document.visibilityState === 'visible') {
-        loadAllData(false);
-      }
-    };
-
-    const syncTimer = window.setInterval(syncIfVisible, DATABASE_SYNC_INTERVAL_MS);
-    window.addEventListener('focus', syncIfVisible);
-    document.addEventListener('visibilitychange', syncIfVisible);
-
-    return () => {
-      window.clearInterval(syncTimer);
-      window.removeEventListener('focus', syncIfVisible);
-      document.removeEventListener('visibilitychange', syncIfVisible);
-    };
   }, []);
 
 
@@ -574,6 +559,55 @@ export default function AdminDashboard() {
       alert('✅ Saved!');
     }
     catch (e) { alert('Error: ' + e.message); }
+  };
+
+  // Allows the administrator to reopen an ended election after setting a new
+  // future end date/time. The server clock and the portal's WAT-aware election
+  // clock validate the deadline before voting is reactivated.
+  const handleExtendAndReopenElection = async () => {
+    if (!settings.endDate || !settings.endTime) {
+      alert('Set a new end date and end time first.');
+      return;
+    }
+    if (!settings.startDate || !settings.startTime) {
+      alert('Set the election start date and time first.');
+      return;
+    }
+    if (candidates.length === 0) {
+      alert('Add at least one candidate before reopening the election.');
+      return;
+    }
+    if (!window.confirm(`Save the configured election dates and reopen voting until ${settings.endDate} at ${settings.endTime} WAT?`)) return;
+
+    setActivationLoading(true);
+    try {
+      await adminApi('saveElectionSettings', { data: settings });
+      settingsDirtyRef.current = false;
+      const clock = await adminApi('getElectionStatus');
+      const status = clock.status || {};
+      if (!status.endAt || !status.serverNow || status.endAt <= status.serverNow) {
+        throw new Error('The new end date/time must be in the future according to the election server clock.');
+      }
+      if (status.startAt && status.startAt > status.serverNow) {
+        throw new Error('The start date/time is still in the future. Set a start time that has already arrived.');
+      }
+      await adminApi('saveMainSettings', { data: {
+        activeMode: 'election',
+        isActive: true,
+        startDate: settings.startDate,
+        startTime: settings.startTime,
+        endDate: settings.endDate,
+        endTime: settings.endTime,
+        year: settings.year || ''
+      } });
+      setActiveMode('election');
+      setActivationMsg({ type: 'success', text: `✅ Voting reopened through ${settings.endDate} at ${settings.endTime} WAT.` });
+      await loadAllData(false);
+    } catch (e) {
+      setActivationMsg({ type: 'error', text: '❌ Could not reopen election: ' + e.message });
+    } finally {
+      setActivationLoading(false);
+    }
   };
 
   const handleFindMemberSn = async (event) => {
@@ -905,6 +939,7 @@ export default function AdminDashboard() {
               <span style={{ fontSize: '12px', opacity: 0.8 }}>BROUTE</span>
             </div>
           </div>
+          <button onClick={() => loadAllData(false)} style={{ background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.3)', color: 'white', borderRadius: 7, padding: '9px 12px', cursor: 'pointer', fontWeight: 700 }}>↻ Refresh</button>
         </div>
 
         {/* Dashboard */}
@@ -985,7 +1020,14 @@ export default function AdminDashboard() {
                 <input type="time" value={settings.endTime} onChange={e => { settingsDirtyRef.current = true; setSettings({...settings, endTime: e.target.value}); }} style={inputStyle} />
               </div>
             </div>
-            <button onClick={handleSaveSettings} style={{ ...btnPrimary, marginTop: '16px' }}>💾 Save</button>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 16 }}>
+              <button onClick={handleSaveSettings} style={btnPrimary}>💾 Save</button>
+              <button onClick={handleExtendAndReopenElection} disabled={activationLoading} style={{ ...btnSuccess, opacity: activationLoading ? 0.6 : 1 }}>
+                {activationLoading ? '⏳ Reopening…' : '♻️ Save Dates & Reopen Voting'}
+              </button>
+            </div>
+            <p style={{ color: '#666', fontSize: 12, marginBottom: 0 }}>To extend an ended election, set the new end date/time above, then use “Save Dates & Reopen Voting.” Times are interpreted as Nigeria time (WAT).</p>
+            {activationMsg.text && <div role="status" style={{ marginTop: 12, color: activationMsg.type === 'error' ? '#b91c1c' : '#166534', fontWeight: 700 }}>{activationMsg.text}</div>}
           </div>
         )}
 

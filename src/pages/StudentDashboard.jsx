@@ -101,29 +101,10 @@ export default function StudentDashboard() {
     loadData();
   }, []);
 
-  // Refresh candidate tallies through the server API; no browser Firestore access.
-  useEffect(() => {
-    if (!localStorage.getItem('smcoaa_voterSession')) return undefined;
-    let active = true;
-    const refresh = async () => {
-      try {
-        const res = await fetch('/api/student?action=publicBallotData', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-        });
-        const data = await res.json();
-        if (active && res.ok && data.success) {
-          setCandidates(Array.isArray(data.candidates) ? data.candidates : []);
-          const merged = data.settings || {};
-          setSettings(merged);
-          if (Object.keys(merged).length) localStorage.setItem('smcoaa_electionSettings', JSON.stringify(merged));
-        }
-      } catch (err) {
-        console.error('API ballot refresh failed:', err);
-      }
-    };
-    const timer = setInterval(refresh, 15000);
-    return () => { active = false; clearInterval(timer); };
-  }, []);
+  // Candidate/election data is fetched once by loadData on entry. Do not poll
+  // the entire candidates collection while voters leave ballots open; this
+  // saves Firestore reads. If an admin changes candidates or extends the end
+  // time, voters can refresh the page. The server still validates every vote.
 
   // ── Election clock: the PORTAL decides, never this phone's clock ──
   // The server tells us its own time and whether the election is coming, live
@@ -161,21 +142,13 @@ export default function StudentDashboard() {
     }
   }, []);
 
-  // First check when the page opens, then every minute, and whenever the
-  // student comes back to the page or the network returns.
+  // Read the portal clock once on entry. It advances locally between checks;
+  // the server remains authoritative and refuses votes outside the window.
+  // Refresh the page to fetch a newly extended deadline or current election state.
   useEffect(() => {
     let alive = true;
     syncPortalClock().finally(() => { if (alive) setPortalChecked(true); });
-    const whenVisible = () => { if (document.visibilityState === 'visible') syncPortalClock(); };
-    const every = setInterval(whenVisible, 60000);
-    document.addEventListener('visibilitychange', whenVisible);
-    window.addEventListener('online', whenVisible);
-    return () => {
-      alive = false;
-      clearInterval(every);
-      document.removeEventListener('visibilitychange', whenVisible);
-      window.removeEventListener('online', whenVisible);
-    };
+    return () => { alive = false; };
   }, [syncPortalClock]);
 
   // Keep the portal's time moving between checks (every second while counting down).
