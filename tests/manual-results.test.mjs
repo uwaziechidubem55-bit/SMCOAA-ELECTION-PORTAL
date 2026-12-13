@@ -69,6 +69,16 @@ test('reads turnout counts if included with labels in pasted text', () => {
   assert.deepEqual(parsed.turnout, { eligibleVoters: 400, votersVoted: 350, votersNotVoted: 50 });
 });
 
+test('parses a pasted one-line-per-result list in the requested copyable format', () => {
+  const expected = parseManualResultsText(pasted).candidates;
+  const inline = expected.filter(candidate => candidate.position !== 'Program Coordinator')
+    .map(candidate => `${candidate.position} — ${candidate.name} — Votes=${candidate.votes}`).join('\n');
+  const parsed = parseManualResultsText(inline);
+  assert.equal(parsed.candidates.length, 12);
+  assert.deepEqual(parsed.candidates[0], { name: 'Paul Oghogho Ogba', position: 'President', votes: 185 });
+  assert.equal(parsed.candidates.some(candidate => candidate.position === 'Program Coordinator'), false);
+});
+
 test('accepts the confirmed twelve-position list when one position is officially removed', () => {
   const withoutProgramCoordinator = pasted.replace(/\*Program Coordinator;\*[\s\S]*?Votes=188\s*/, '');
   const parsed = parseManualResultsText(withoutProgramCoordinator);
