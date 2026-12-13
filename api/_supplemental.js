@@ -153,9 +153,13 @@ export async function importSupplementalRoster(db, csvText) {
         && Number(prior.supplementNo) === row.supplementNo
         && normalisePhone(prior.supplementLoginPhone) === row.phone
         && nameKey(prior.supplementDisplayName || prior.name) === nameKey(row.name);
-      if (!alreadyInGroup) throw new Error(`After a round starts, imports may only append new supplemental voters; ${row.name} would change or link an existing member.`);
-      unchanged += 1;
-      continue;
+      if (alreadyInGroup) {
+        unchanged += 1;
+        continue;
+      }
+      const priorSelections = Array.isArray(prior?.votedCandidateIds) ? prior.votedCandidateIds.filter(x => typeof x === 'string' && x) : [];
+      const safeUnvotedLink = !prior?.supplementGroup && !prior?.hasVoted && priorSelections.length === 0;
+      if (!safeUnvotedLink) throw new Error(`After a round starts, ${row.name} can only be linked from the original register if the member has no saved vote or candidate selections; no roster changes were made.`);
     }
     if (currentMode.roundStarted && existingSupplementNos.has(row.supplementNo)) {
       throw new Error(`Supplement No ${row.supplementNo} is already assigned. New additions need unused supplement numbers.`);

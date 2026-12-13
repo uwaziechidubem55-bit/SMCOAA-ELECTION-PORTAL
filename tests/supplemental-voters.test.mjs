@@ -109,6 +109,25 @@ test('replacement list during a stopped round revokes omitted no-ballot records 
   assert.equal((await db.doc('members/supplement_303').get()).data().supplementGroup, SUPPLEMENT_GROUP_ID);
 });
 
+test('stopped-round roster import can link an unvoted original-register member without changing totals', async () => {
+  const db = getFakeFirestore();
+  db.reset();
+  db.seed('members/1', { sn: 1, name: 'Ada Obi', phoneNumber: '08000000001', hasVoted: false });
+  db.seed('members/2', { sn: 2, name: 'Onoriode Amagada', phoneNumber: '08137676097', hasVoted: false, votedCandidateIds: [] });
+  db.seed('candidates/c1', { votes: 6 });
+  await importSupplementalRoster(db, csv());
+  await activateSupplementalVoteMode(db);
+  await deactivateSupplementalVoteMode(db);
+  const updatedRoster = `${csv()}320,Onoriode Amagada,08137676097,,,\n`;
+  const result = await importSupplementalRoster(db, updatedRoster);
+  assert.equal(result.linked, 1);
+  const member = (await db.doc('members/2').get()).data();
+  assert.equal(member.supplementGroup, SUPPLEMENT_GROUP_ID);
+  assert.equal(member.supplementLoginPhone, '08137676097');
+  assert.equal(member.hasVoted, false);
+  assert.equal((await db.doc('candidates/c1').get()).data().votes, 6);
+});
+
 test('replacement import fails closed if an omitted voter has saved candidate selections', async () => {
   const db = getFakeFirestore();
   db.reset();

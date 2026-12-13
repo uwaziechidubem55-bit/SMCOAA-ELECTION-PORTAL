@@ -538,7 +538,7 @@ export default function AdminDashboard() {
       const result = await adminApi('importSupplementalVoters', { csvText: supplementCsv });
       setSupplementMode(current => ({ ...current, groupId: result.groupId }));
       setSupplementMessage({ type: 'success', text: result.unchanged !== undefined
-        ? `Supplement list updated: ${result.created} new voters added; ${result.unchanged} existing voters kept; ${result.revoked || 0} omitted voter records removed from supplemental access. Existing ballots and candidate totals were not changed.`
+        ? `Supplement list updated: ${result.created} new records added; ${result.linked} unvoted original-register members linked; ${result.unchanged} existing supplemental voters kept; ${result.revoked || 0} omitted voter records removed from supplemental access. Existing ballots and candidate totals were not changed.`
         : `Supplement list saved: ${result.total} records (${result.linked} linked to existing members, ${result.created} new). Original register CSV was not overwritten.` });
       setSupplementCsv(''); setSupplementPreview(null);
       const input = document.getElementById('supplement-voters-csv'); if (input) input.value = '';
