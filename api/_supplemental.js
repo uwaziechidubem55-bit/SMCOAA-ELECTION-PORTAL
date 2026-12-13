@@ -120,7 +120,31 @@ export async function importSupplementalRoster(db, csvText) {
   const membersById = new Map(docs.map(d => [d.id, d.data]));
   const existingSupplementNos = new Set(docs.filter(d => d.data.supplementGroup === SUPPLEMENT_GROUP_ID).map(d => Number(d.data.supplementNo)));
   const batch = db.batch();
-  let created = 0, linked = 0, unchanged = 0;
+  let created = 0, linked = 0, unchanged = 0, revoked = 0;
+  const incomingExistingIds = new Set(plans.map(p => p.existingId).filter(Boolean));
+  const omittedSupplementDocs = currentMode.roundStarted
+    ? docs.filter(d => d.data.supplementGroup === SUPPLEMENT_GROUP_ID && !incomingExistingIds.has(d.id))
+    : [];
+  for (const d of omittedSupplementDocs) {
+    const oldIds = Array.isArray(d.data.votedCandidateIds) ? d.data.votedCandidateIds.filter(x => typeof x === 'string' && x) : [];
+    if (oldIds.length) throw new Error(`Cannot remove ${d.data.supplementDisplayName || d.data.name} from the active-round roster: a saved ballot exists. Reconcile that ballot and candidate totals first; no roster changes were made.`);
+  }
+  for (const d of omittedSupplementDocs) {
+    batch.set(db.doc(`members/${d.id}`), {
+      supplementGroup: null,
+      supplementNo: null,
+      supplementLoginPhone: null,
+      hasVoted: false,
+      votedCandidateIds: [],
+      votedAt: null,
+      supplementRosterRevocation: {
+        revokedAt: new Date().toISOString(),
+        reason: 'Omitted from the replacement supplemental roster; no candidate selections were saved.',
+        previousSupplementNo: d.data.supplementNo ?? null,
+      },
+    }, { merge: true });
+    revoked += 1;
+  }
   for (const row of plans) {
     const existing = Boolean(row.existingId);
     const prior = existing ? membersById.get(row.existingId) : null;
@@ -154,7 +178,7 @@ export async function importSupplementalRoster(db, csvText) {
     if (existing) linked += 1; else created += 1;
   }
   if (created || linked) await batch.commit();
-  return { total: plans.length, created, linked, unchanged, groupId: SUPPLEMENT_GROUP_ID };
+  return { total: plans.length, created, linked, unchanged, revoked, groupId: SUPPLEMENT_GROUP_ID };
 }
 
 export async function activateSupplementalVoteMode(db, { confirmStaleNoVote = false } = {}) {
