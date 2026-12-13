@@ -431,8 +431,8 @@ test('manual results report is saved separately and never overwrites live result
   db.seed('electionData/results', { candidates: [{ name: 'Live candidate', votes: 777 }] });
   const draft = await admin('getManualResultsReport');
   assert.equal(draft.body.saved, false);
-  assert.equal(draft.body.data.candidates.length, 13);
-  assert.equal(draft.body.data.candidates[12].position, 'Assistant Programs Director');
+  assert.equal(draft.body.data.candidates.length, 12);
+  assert.equal(draft.body.data.candidates[11].position, 'Assistant Programs Director');
   const saved = await admin('saveManualResultsReport', { data: {
     title: 'Manual report', eventDate: '11 & 12 December 2026', academicYear: '2026/2027',
     eligibleVoters: 400, votersVoted: 350, votersNotVoted: 50, candidates,

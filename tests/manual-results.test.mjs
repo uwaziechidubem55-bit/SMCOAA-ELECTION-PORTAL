@@ -69,6 +69,14 @@ test('reads turnout counts if included with labels in pasted text', () => {
   assert.deepEqual(parsed.turnout, { eligibleVoters: 400, votersVoted: 350, votersNotVoted: 50 });
 });
 
-test('rejects a paste that does not contain all thirteen entries', () => {
-  assert.throws(() => parseManualResultsText('*President;*\nPaul Ogba\nVotes=185'), /found 1 complete candidate entries/i);
+test('accepts the confirmed twelve-position list when one position is officially removed', () => {
+  const withoutProgramCoordinator = pasted.replace(/\*Program Coordinator;\*[\s\S]*?Votes=188\s*/, '');
+  const parsed = parseManualResultsText(withoutProgramCoordinator);
+  assert.equal(parsed.candidates.length, 12);
+  assert.equal(parsed.candidates.some(candidate => candidate.position === 'Program Coordinator'), false);
+});
+
+test('rejects a paste with more than thirteen entries', () => {
+  const extraEntry = `${pasted}\n\n*Extra;*\nSomeone Else\nVotes=1`;
+  assert.throws(() => parseManualResultsText(extraEntry), /between 1 and 13/i);
 });

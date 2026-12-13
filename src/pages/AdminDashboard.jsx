@@ -646,7 +646,7 @@ export default function AdminDashboard() {
       }));
       setManualResultsSaved(false);
       setManualResultsGenerated(false);
-      setManualResultsMsg({ type: 'success', text: 'Parsed all 13 entries in pasted order. Review the names, positions, votes, and turnout counts before saving.' });
+      setManualResultsMsg({ type: 'success', text: 'Parsed the entries in pasted order. Review the names, positions, votes, and turnout counts before saving.' });
     } catch (error) {
       setManualResultsMsg({ type: 'error', text: error.message || 'Could not parse the pasted results list.' });
     }
@@ -672,7 +672,7 @@ export default function AdminDashboard() {
     }
     if (!Array.isArray(manualResultsForm.candidates) || manualResultsForm.candidates.length !== 13
       || manualResultsForm.candidates.some(c => !String(c.name || '').trim() || !String(c.position || '').trim() || String(c.votes ?? '').trim() === '' || !Number.isInteger(Number(c.votes)) || Number(c.votes) < 0)) {
-      setManualResultsMsg({ type: 'error', text: 'Complete all 13 candidate names, positions, and non-negative whole-number vote totals.' });
+      setManualResultsMsg({ type: 'error', text: 'Complete between 1 and 13 candidate names, positions, and non-negative whole-number vote totals.' });
       return false;
     }
     setManualResultsBusy(true);
@@ -1580,7 +1580,7 @@ export default function AdminDashboard() {
               {manualResultsMsg.text && <div role="status" style={{ padding: 12, borderRadius: 8, marginBottom: 14, background: manualResultsMsg.type === 'error' ? '#fee2e2' : '#ecfdf3', color: manualResultsMsg.type === 'error' ? '#b91c1c' : '#166534', fontWeight: 700 }}>{manualResultsMsg.text}</div>}
               <section style={{ border: '1px solid #e5e1ec', borderRadius: 10, padding: 14, background: '#fcfbfe', marginBottom: 16 }}>
                 <h3 style={{ color: '#341D61', margin: '0 0 6px' }}>Paste your results list</h3>
-                <p style={{ color: '#655d70', fontSize: 13, margin: '0 0 10px' }}>Paste the list with a bold position heading, candidate name, and <code>Votes=number</code> for each of the 13 entries. You can also include lines such as <code>Eligible voters: 400</code>, <code>Voters who voted: 350</code>, and <code>Voters who did not vote: 50</code>.</p>
+                <p style={{ color: '#655d70', fontSize: 13, margin: '0 0 10px' }}>Paste the list with a bold position heading, candidate name, and <code>Votes=number</code> for each listed entry (up to 13). You can also include lines such as <code>Eligible voters: 400</code>, <code>Voters who voted: 350</code>, and <code>Voters who did not vote: 50</code>.</p>
                 <textarea value={manualResultsPaste} onChange={e => setManualResultsPaste(e.target.value)} rows={12} placeholder={'*President;*\nCandidate Name\nVotes=185\n\n…paste all 13 entries'} style={{ ...inputStyle, minHeight: 210, resize: 'vertical', fontFamily: 'monospace' }} />
                 <button onClick={parsePastedManualResults} style={btnPrimary}>Use pasted list</button>
               </section>
@@ -1614,7 +1614,7 @@ export default function AdminDashboard() {
                 <button onClick={generateManualResultsReport} disabled={manualResultsBusy} style={{ ...btnPrimary, background: '#16834a', opacity: manualResultsBusy ? 0.6 : 1 }}>Generate Results</button>
                 {manualResultsGenerated && <button onClick={() => window.print()} style={{ ...btnPrimary, background: '#50347B' }}>Print / Download PDF</button>}
               </div>
-              <p style={{ color: '#6b6472', fontSize: 12, marginBottom: 0 }}>To generate the report, all 13 entries and all three turnout counts are required. Voted + did not vote must equal eligible voters.</p>
+              <p style={{ color: '#6b6472', fontSize: 12, marginBottom: 0 }}>To generate the report, include at least one candidate entry (up to 13) and all three turnout counts. Voted + did not vote must equal eligible voters.</p>
             </div>
             {manualResultsGenerated && (
               <div id="manualPrintableResults" style={{ background: '#341D61', padding: 22, borderRadius: 12 }}>

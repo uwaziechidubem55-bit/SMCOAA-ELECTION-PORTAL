@@ -18,7 +18,7 @@ export function parseManualResultsText(input) {
     const name = (nameLines.at(-1) || '').replace(/[.\s]+$/, '').trim();
     if (position && name) candidates.push({ name, position, votes: Number(voteMatch[1]) });
   }
-  if (candidates.length !== 13) throw new Error(`I found ${candidates.length} complete candidate entries. Please paste all 13 position, name, and Votes lines.`);
+  if (candidates.length < 1 || candidates.length > 13) throw new Error(`I found ${candidates.length} complete candidate entries. Paste between 1 and 13 position, name, and Votes lines.`);
   const findCount = (patterns) => {
     for (const pattern of patterns) {
       const match = text.match(pattern);

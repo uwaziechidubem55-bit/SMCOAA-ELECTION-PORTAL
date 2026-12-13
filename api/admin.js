@@ -47,7 +47,6 @@ const DEFAULT_MANUAL_RESULT_CANDIDATES = [
   { name: 'Enemose Edith Ajiroghene', position: 'Treasurer', votes: 168 },
   { name: 'Samson Ogagaoghene Egurefa', position: 'Assistant Secretary', votes: 181 },
   { name: 'Elo Anita Iruafemi', position: 'Financial Secretary', votes: 182 },
-  { name: 'Oke Umukoro Okunu', position: 'Program Coordinator', votes: 188 },
   { name: 'Utiome Solomon Matthew', position: 'Publicity Secretary', votes: 164 },
   { name: 'Paulette Akpoveso', position: 'Welfare Coordinator', votes: 170 },
   { name: 'Christopher Agbagbatu', position: 'Project Coordinator', votes: 179 },
@@ -300,14 +299,14 @@ async function handler(req, res) {
         const entries = Array.isArray(source.candidates) ? source.candidates : [];
         if (counters.some(value => !Number.isInteger(value) || value < 0)
           || counters[1] + counters[2] !== counters[0]
-          || entries.length !== 13
+          || entries.length < 1 || entries.length > 13
           || entries.some(c => !c || typeof c.name !== 'string' || !c.name.trim() || c.name.trim().length > 140
             || typeof c.position !== 'string' || !c.position.trim() || c.position.trim().length > 100
             || !Number.isInteger(c.votes) || c.votes < 0 || c.votes > 1000000 || c.votes > counters[0])
           || typeof source.title !== 'string' || !source.title.trim() || source.title.trim().length > 140
           || typeof source.eventDate !== 'string' || !source.eventDate.trim() || source.eventDate.trim().length > 120
           || typeof source.academicYear !== 'string' || !source.academicYear.trim() || source.academicYear.trim().length > 30) {
-          return res.status(400).json({ success: false, message: 'Manual report needs a title, event date, academic year, 13 valid candidate rows, vote totals no greater than eligible voters, and turnout counts that add up.' });
+          return res.status(400).json({ success: false, message: 'Manual report needs a title, event date, academic year, 1–13 valid candidate rows, vote totals no greater than eligible voters, and turnout counts that add up.' });
         }
         const report = {
           title: source.title.trim(), eventDate: source.eventDate.trim(), academicYear: source.academicYear.trim(),
@@ -316,7 +315,7 @@ async function handler(req, res) {
           savedAt: new Date().toISOString(),
         };
         await db.doc('electionData/manualResultsReport').set(report);
-        await writeAudit({ db, actor: 'admin', action: 'MANUAL_RESULTS_REPORT_SAVED', details: { candidateCount: 13, eligibleVoters: counters[0], votersVoted: counters[1], votersNotVoted: counters[2] } });
+        await writeAudit({ db, actor: 'admin', action: 'MANUAL_RESULTS_REPORT_SAVED', details: { candidateCount: entries.length, eligibleVoters: counters[0], votersVoted: counters[1], votersNotVoted: counters[2] } });
         return res.json({ success: true, data: report });
       }
       
