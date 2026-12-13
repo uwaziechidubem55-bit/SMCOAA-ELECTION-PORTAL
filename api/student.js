@@ -28,14 +28,20 @@ async function login(req, res) {
     return res.status(400).json({ success: false, message: 'Enter the phone number registered on the voter roll.' });
   }
 
-  const matches = await db.collection('members').where('phoneNumber', '==', credentials.phone).get();
-  // A phone number must resolve to exactly one register entry. Shared/duplicate
-  // numbers fail closed rather than risking a ballot being attached incorrectly.
-  if (matches.size !== 1) {
-    await writeAudit({ db, actor: `phone:${phoneHash.slice(0, 16)}`, action: 'VOTER_LOGIN_FAILED', details: { reason: matches.size > 1 ? 'ambiguous_phone' : 'not_found' } });
+  const [primaryMatches, supplementMatches] = await Promise.all([
+    db.collection('members').where('phoneNumber', '==', credentials.phone).get(),
+    db.collection('members').where('supplementLoginPhone', '==', credentials.phone).get(),
+  ]);
+  const matchedDocs = new Map();
+  [...primaryMatches.docs, ...supplementMatches.docs].forEach(doc => matchedDocs.set(doc.id, doc));
+  const matches = [...matchedDocs.values()];
+  // A phone number must resolve to exactly one member across both the original
+  // register and the separate supplemental access list. Shared phones fail closed.
+  if (matches.length !== 1) {
+    await writeAudit({ db, actor: `phone:${phoneHash.slice(0, 16)}`, action: 'VOTER_LOGIN_FAILED', details: { reason: matches.length > 1 ? 'ambiguous_phone' : 'not_found' } });
     return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This phone number is not active for voting. Please contact the Election Officer.' });
   }
-  const record = matches.docs[0];
+  const record = matches[0];
   const member = record.data() || {};
   if (!isEligibleMember(member) || normalisePhone(member.phoneNumber) !== credentials.phone) {
     await writeAudit({ db, actor: record.id, action: 'VOTER_LOGIN_FAILED', details: { reason: 'inactive' } });

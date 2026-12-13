@@ -20,6 +20,7 @@ const studentHandler = (await import('../api/student.js')).default;
 const voteHandler = (await import('../api/vote.js')).default;
 const adminHandler = (await import('../api/admin.js')).default;
 const maintenanceHandler = (await import('../api/maintenance.js')).default;
+const supplementModule = await import('../api/_supplemental.js');
 
 const db = getFakeFirestore();
 const HOUR = 60 * 60 * 1000;
@@ -583,4 +584,37 @@ test('admin can mark a candidate stepped down and the server refuses that candid
   const restored = await admin('setCandidateSteppedDown', { id: 'c1', steppedDown: false });
   assert.equal(restored.statusCode, 200);
   assert.equal(db.read('candidates/c1').steppedDown, false);
+});
+
+test('supplement-only mode lets only listed members vote and still enforces one new ballot', async () => {
+  seedPeople();
+  db.seed('settings/election', window(-1, 2));
+  await activateElection();
+  db.seed('members/1', { ...ADA, supplementGroup: supplementModule.SUPPLEMENT_GROUP_ID, hasVoted: false });
+  db.seed('settings/supplementVoteMode', { active: true, roundStarted: true, groupId: supplementModule.SUPPLEMENT_GROUP_ID });
+
+  const blocked = await vote({ candidateIds: ['c1'] }, 2);
+  assert.equal(blocked.statusCode, 403);
+  assert.equal(blocked.body.code, 'SUPPLEMENT_ONLY');
+  assert.equal(db.read('candidates/c1').votes, 0);
+
+  const allowed = await vote({ candidateIds: ['c1'] }, 1);
+  assert.equal(allowed.statusCode, 200);
+  assert.equal(db.read('candidates/c1').votes, 1);
+  assert.equal(db.read('members/1').hasVoted, true);
+  const repeat = await vote({ candidateIds: ['c1'] }, 1);
+  assert.equal(repeat.statusCode, 409);
+  assert.equal(db.read('candidates/c1').votes, 1);
+});
+
+test('supplement members cannot vote after the special window is turned off', async () => {
+  seedPeople();
+  db.seed('settings/election', window(-1, 2));
+  await activateElection();
+  db.seed('members/1', { ...ADA, supplementGroup: supplementModule.SUPPLEMENT_GROUP_ID, hasVoted: false });
+  db.seed('settings/supplementVoteMode', { active: false, roundStarted: true, groupId: supplementModule.SUPPLEMENT_GROUP_ID });
+  const response = await vote({ candidateIds: ['c1'] }, 1);
+  assert.equal(response.statusCode, 403);
+  assert.equal(response.body.code, 'SUPPLEMENT_MODE_CLOSED');
+  assert.equal(db.read('candidates/c1').votes, 0);
 });

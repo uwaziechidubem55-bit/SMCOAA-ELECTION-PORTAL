@@ -45,7 +45,7 @@ export function publicMember(member, accessToken) {
   // Deliberately omit phone number and register details from browser data.
   const sn = normaliseSn(member.sn);
   return {
-    name: String(member.name || ''),
+    name: String(member.supplementDisplayName || member.name || ''),
     ...(sn !== null ? { sn } : {}),
     hasVoted: Boolean(member.hasVoted),
     accessToken,

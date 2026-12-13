@@ -7,6 +7,7 @@ import { getElectionStatus } from './_election.js';
 import { positionKey, positionLabel } from './_positions.js';
 import { verifyToken } from './_session.js';
 import { isEligibleMember } from '../src/utils/memberHelpers.js';
+import { SUPPLEMENT_GROUP_ID } from './_supplemental.js';
 
 // Far more choices than any real ballot has positions; stops one request from
 // asking the database for thousands of candidates.
@@ -108,11 +109,20 @@ async function handler(req, res) {
 
   try {
     await db.runTransaction(async (tx) => {
-      const fresh = await tx.get(sRef);
+      const modeRef = db.doc('settings/supplementVoteMode');
+      const [modeSnap, fresh] = await Promise.all([tx.get(modeRef), tx.get(sRef)]);
       if (!fresh.exists || !isEligibleMember(fresh.data() || {})) {
         throw new Error('VOTER_NOT_ACTIVE');
       }
-      if (fresh.data().hasVoted) {
+      const mode = modeSnap.exists ? modeSnap.data() || {} : {};
+      const freshMember = fresh.data() || {};
+      if (mode.active && freshMember.supplementGroup !== (mode.groupId || SUPPLEMENT_GROUP_ID)) {
+        throw new Error('SUPPLEMENT_ONLY');
+      }
+      if (!mode.active && mode.roundStarted && freshMember.supplementGroup === SUPPLEMENT_GROUP_ID) {
+        throw new Error('SUPPLEMENT_MODE_CLOSED');
+      }
+      if (freshMember.hasVoted) {
         throw new Error('ALREADY_VOTED');
       }
       const transactionCandidates = await Promise.all(voteIds.map(cid => tx.get(db.doc(`candidates/${cid}`))));
@@ -135,6 +145,12 @@ async function handler(req, res) {
   } catch (e) {
     if (e.message === 'ALREADY_VOTED') {
       return res.status(409).json({ success: false, message: 'You have already voted.' });
+    }
+    if (e.message === 'SUPPLEMENT_ONLY') {
+      return res.status(403).json({ success: false, code: 'SUPPLEMENT_ONLY', message: 'Voting is temporarily limited to the authorized supplemental voter list.' });
+    }
+    if (e.message === 'SUPPLEMENT_MODE_CLOSED') {
+      return res.status(403).json({ success: false, code: 'SUPPLEMENT_MODE_CLOSED', message: 'The supplemental voting window is closed.' });
     }
     if (e.message === 'VOTER_NOT_ACTIVE') {
       return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This phone number is not active for voting. Please contact the Election Officer.' });

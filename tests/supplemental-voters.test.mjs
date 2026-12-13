@@ -1,0 +1,59 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { getFakeFirestore } from './helpers/fake-firestore.mjs';
+import { activateSupplementalVoteMode, importSupplementalRoster, previewSupplementalRoster, SUPPLEMENT_GROUP_ID } from '../api/_supplemental.js';
+
+const csv = (phone = '08012345678') => `Supplement No,Member Name,Phone Number,Existing Register S/N,Existing Register Name,Existing Register Phone\n301,Ada Obi,${phone},1,Ada Obi,08000000001\n`;
+
+test('supplement import links by prior register S/N, keeps the base register phone and vote history, and adds a login alias', async () => {
+  const db = getFakeFirestore();
+  db.reset();
+  db.seed('members/1', { sn: 1, name: 'Ada Obi', phoneNumber: '08000000001', hasVoted: true, votedCandidateIds: ['c1'], votedAt: 'old-time' });
+  const preview = await previewSupplementalRoster(db, csv());
+  assert.deepEqual({ total: preview.total, linked: preview.linkedExisting, priorVoted: preview.priorVoted }, { total: 1, linked: 1, priorVoted: 1 });
+  const result = await importSupplementalRoster(db, csv());
+  assert.equal(result.linked, 1);
+  const member = (await db.doc('members/1').get()).data();
+  assert.equal(member.phoneNumber, '08000000001');
+  assert.equal(member.supplementLoginPhone, '08012345678');
+  assert.equal(member.supplementGroup, SUPPLEMENT_GROUP_ID);
+  assert.equal(member.hasVoted, true);
+  assert.deepEqual(member.votedCandidateIds, ['c1']);
+});
+
+test('enabling supplement mode excludes old ballots from totals, archives them, and resets only supplement voters for a new ballot', async () => {
+  const db = getFakeFirestore();
+  db.reset();
+  db.seed('members/1', { sn: 1, name: 'Ada Obi', phoneNumber: '08000000001', hasVoted: true, votedCandidateIds: ['c1', 'c2'], votedAt: 'old-time' });
+  db.seed('members/2', { sn: 2, name: 'Ben Eze', phoneNumber: '08000000002', hasVoted: false });
+  db.seed('candidates/c1', { name: 'One', votes: 3 });
+  db.seed('candidates/c2', { name: 'Two', votes: 1 });
+  await importSupplementalRoster(db, csv());
+  const result = await activateSupplementalVoteMode(db);
+  assert.equal(result.memberCount, 1);
+  const member = (await db.doc('members/1').get()).data();
+  assert.equal(member.hasVoted, false);
+  assert.deepEqual(member.votedCandidateIds, []);
+  assert.deepEqual(member.supplementExcludedPortalBallot.candidateIds, ['c1', 'c2']);
+  assert.equal((await db.doc('candidates/c1').get()).data().votes, 2);
+  assert.equal((await db.doc('candidates/c2').get()).data().votes, 0);
+  assert.equal((await db.doc('members/2').get()).data().hasVoted, false);
+  assert.equal((await db.doc('settings/supplementVoteMode').get()).data().active, true);
+});
+
+test('supplement activation fails closed if a prior ballot cannot be subtracted exactly', async () => {
+  const db = getFakeFirestore();
+  db.reset();
+  db.seed('members/1', { name: 'Ada Obi', phoneNumber: '08000000001', hasVoted: true, votedCandidateIds: [] });
+  await importSupplementalRoster(db, csv());
+  await assert.rejects(() => activateSupplementalVoteMode(db), /no saved candidate selections/i);
+  assert.equal((await db.doc('members/1').get()).data().hasVoted, true);
+  assert.equal((await db.doc('settings/supplementVoteMode').get()).exists, false);
+});
+
+test('supplement CSV rejects duplicate phone numbers', async () => {
+  const db = getFakeFirestore();
+  db.reset();
+  const duplicate = `Supplement No,Member Name,Phone Number\n301,Ada Obi,08012345678\n302,Other Member,08012345678\n`;
+  await assert.rejects(() => previewSupplementalRoster(db, duplicate), /duplicate phone/i);
+});

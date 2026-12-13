@@ -1,0 +1,205 @@
+import { normalisePhone, normaliseSn } from '../src/utils/memberHelpers.js';
+
+export const SUPPLEMENT_GROUP_ID = 'SMCOAA_SUPPLEMENT_2026_12';
+const nameKey = (value) => String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+function parseCsv(text) {
+  if (typeof text !== 'string' || !text.trim()) throw new Error('Choose a non-empty supplemental CSV.');
+  if (text.length > 1024 * 1024) throw new Error('Supplemental CSV must be 1 MB or smaller.');
+  const input = text.replace(/^\uFEFF/, '');
+  const rows = []; let row = []; let field = ''; let quoted = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (quoted) {
+      if (ch === '"' && input[i + 1] === '"') { field += '"'; i += 1; }
+      else if (ch === '"') quoted = false;
+      else field += ch;
+    } else if (ch === '"') {
+      if (field.length) throw new Error('CSV contains a misplaced quote.');
+      quoted = true;
+    } else if (ch === ',') { row.push(field.trim()); field = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && input[i + 1] === '\n') i += 1;
+      row.push(field.trim()); field = '';
+      if (row.some(value => value !== '')) rows.push(row);
+      row = [];
+    } else field += ch;
+  }
+  if (quoted) throw new Error('CSV contains an unclosed quote.');
+  row.push(field.trim());
+  if (row.some(value => value !== '')) rows.push(row);
+  if (rows.length < 2) throw new Error('CSV must contain a header and at least one voter.');
+  const h = rows[0].map(value => value.toLowerCase().replace(/[^a-z0-9]/g, ''));
+  const idx = (...keys) => h.findIndex(value => keys.includes(value));
+  const cols = {
+    no: idx('supplementno', 'supplementnumber'),
+    name: idx('membername', 'name', 'fullname'),
+    phone: idx('phonenumber', 'phone', 'mobile'),
+    oldSn: idx('existingregistersn', 'previousregistersn', 'existingsn'),
+    oldName: idx('existingregistername', 'previousregistername', 'existingname'),
+    oldPhone: idx('existingregisterphone', 'previousregisterphone', 'existingphone'),
+  };
+  if (cols.name < 0 || cols.phone < 0 || cols.no < 0) throw new Error('CSV needs Supplement No, Member Name, and Phone Number columns.');
+  const values = rows.slice(1).map((cells, i) => {
+    const no = Number(String(cells[cols.no] || '').trim());
+    const name = String(cells[cols.name] || '').trim();
+    const phone = normalisePhone(cells[cols.phone]);
+    const oldSnText = cols.oldSn < 0 ? '' : String(cells[cols.oldSn] || '').trim();
+    const oldSn = oldSnText ? normaliseSn(oldSnText) : null;
+    if (!Number.isInteger(no) || no < 1 || no > 999) throw new Error(`Row ${i + 2}: Supplement No must be a whole number from 1 to 999.`);
+    if (!name || name.length > 120) throw new Error(`Row ${i + 2}: Member Name is required (maximum 120 characters).`);
+    if (!phone) throw new Error(`Row ${i + 2}: ${name} needs a valid phone number.`);
+    if (oldSnText && oldSn === null) throw new Error(`Row ${i + 2}: Existing Register S/N is invalid.`);
+    return {
+      supplementNo: no,
+      name,
+      phone,
+      previousSn: oldSn,
+      previousName: cols.oldName < 0 ? '' : String(cells[cols.oldName] || '').trim(),
+      previousPhone: cols.oldPhone < 0 ? '' : normalisePhone(cells[cols.oldPhone]),
+    };
+  });
+  if (values.length > 100) throw new Error('Supplemental list is limited to 100 voters.');
+  const nos = new Set(), phones = new Set();
+  for (const v of values) {
+    if (nos.has(v.supplementNo)) throw new Error(`Duplicate Supplement No ${v.supplementNo}.`);
+    if (phones.has(v.phone)) throw new Error(`Duplicate phone number in supplemental CSV (${v.name}). Each voter needs a unique phone.`);
+    nos.add(v.supplementNo); phones.add(v.phone);
+  }
+  return values;
+}
+
+const docData = (doc) => ({ id: doc.id, data: doc.data() || {} });
+function identify(rows, docs) {
+  const used = new Set();
+  const targetPhones = new Set(rows.map(r => r.phone));
+  const plans = rows.map((row) => {
+    let matches = [];
+    if (row.previousSn !== null) {
+      matches = docs.filter(d => String(d.data.sn ?? '') === String(row.previousSn) || d.id === String(row.previousSn));
+    } else if (row.previousName) {
+      const nk = nameKey(row.previousName);
+      matches = docs.filter(d => nameKey(d.data.name) === nk && (!row.previousPhone || normalisePhone(d.data.phoneNumber) === row.previousPhone));
+    } else {
+      matches = docs.filter(d => normalisePhone(d.data.phoneNumber) === row.phone || normalisePhone(d.data.supplementLoginPhone) === row.phone);
+    }
+    if (matches.length > 1) throw new Error(`Could not uniquely identify ${row.name} in the existing register. Do not import until the record is resolved.`);
+    const existing = matches[0] || null;
+    if ((row.previousSn !== null || row.previousName) && !existing) throw new Error(`Prior register reference for ${row.name} was not found. No changes were made.`);
+    const targetId = existing?.id || `supplement_${row.supplementNo}`;
+    if (used.has(targetId)) throw new Error(`Two supplemental rows resolve to the same voter record (${row.name}).`);
+    used.add(targetId);
+    const collisions = docs.filter(d => d.id !== targetId && (normalisePhone(d.data.phoneNumber) === row.phone || normalisePhone(d.data.supplementLoginPhone) === row.phone));
+    if (collisions.length) throw new Error(`Phone for ${row.name} is already attached to another voter record. Resolve it before import.`);
+    return { ...row, existingId: existing?.id || '', create: !existing };
+  });
+  return plans;
+}
+
+export async function previewSupplementalRoster(db, csvText) {
+  const rows = parseCsv(csvText);
+  const snap = await db.collection('members').get();
+  const plans = identify(rows, snap.docs.map(docData));
+  const priorVoted = plans.filter(p => p.existingId && snap.docs.find(d => d.id === p.existingId)?.data()?.hasVoted).length;
+  return { total: plans.length, toCreate: plans.filter(p => p.create).length, linkedExisting: plans.filter(p => !p.create).length, priorVoted, supplementNumbers: plans.map(p => p.supplementNo) };
+}
+
+export async function importSupplementalRoster(db, csvText) {
+  const modeRef = db.doc('settings/supplementVoteMode');
+  const modeSnap = await modeRef.get();
+  const currentMode = modeSnap.exists ? modeSnap.data() || {} : {};
+  if (currentMode.roundStarted || currentMode.active) throw new Error('The supplemental round has started; its voter list is locked.');
+  const rows = parseCsv(csvText);
+  const snap = await db.collection('members').get();
+  const plans = identify(rows, snap.docs.map(docData));
+  const batch = db.batch();
+  let created = 0, linked = 0;
+  for (const row of plans) {
+    const ref = db.doc(`members/${row.existingId || `supplement_${row.supplementNo}`}`);
+    const existing = Boolean(row.existingId);
+    const fields = {
+      supplementGroup: SUPPLEMENT_GROUP_ID,
+      supplementNo: row.supplementNo,
+      supplementDisplayName: row.name,
+      supplementLoginPhone: row.phone,
+      ...(existing ? {} : {
+        name: row.name,
+        phoneNumber: row.phone,
+        eligible: true,
+        hasVoted: false,
+        createdAt: new Date().toISOString(),
+      }),
+    };
+    batch.set(ref, fields, { merge: true });
+    if (existing) linked += 1; else created += 1;
+  }
+  await batch.commit();
+  return { total: plans.length, created, linked, groupId: SUPPLEMENT_GROUP_ID };
+}
+
+export async function activateSupplementalVoteMode(db) {
+  const settingRef = db.doc('settings/supplementVoteMode');
+  const memberSnap = await db.collection('members').where('supplementGroup', '==', SUPPLEMENT_GROUP_ID).get();
+  if (!memberSnap.size) throw new Error('Import the supplemental voter CSV before enabling this mode.');
+  let excludedBallots = 0;
+  let removedSelectionCount = 0;
+  await db.runTransaction(async (tx) => {
+    const settingSnap = await tx.get(settingRef);
+    const setting = settingSnap.exists ? settingSnap.data() || {} : {};
+    if (setting.roundStarted) throw new Error('Supplemental voting has already been opened once; it cannot be reset or re-enabled.');
+    const memberRefs = memberSnap.docs.map(d => db.doc(`members/${d.id}`));
+    const freshMembers = [];
+    for (const ref of memberRefs) freshMembers.push(await tx.get(ref));
+    const deductions = new Map();
+    const history = new Map();
+    for (const snap of freshMembers) {
+      if (!snap.exists) throw new Error('A supplemental voter record changed during activation. No votes were changed.');
+      const m = snap.data() || {};
+      if (!m.hasVoted) continue;
+      const oldIds = Array.isArray(m.votedCandidateIds) ? [...new Set(m.votedCandidateIds.filter(x => typeof x === 'string' && x))] : [];
+      if (!oldIds.length) throw new Error(`Cannot safely exclude a prior ballot for ${m.supplementDisplayName || m.name}: no saved candidate selections were found.`);
+      history.set(snap.id, { candidateIds: oldIds, votedAt: m.votedAt || null });
+      excludedBallots += 1;
+      removedSelectionCount += oldIds.length;
+      for (const id of oldIds) deductions.set(id, (deductions.get(id) || 0) + 1);
+    }
+    const candidateRefs = [...deductions.keys()].map(id => db.doc(`candidates/${id}`));
+    const candidateSnaps = [];
+    for (const ref of candidateRefs) candidateSnaps.push(await tx.get(ref));
+    const now = new Date().toISOString();
+    for (let i = 0; i < candidateSnaps.length; i += 1) {
+      const cs = candidateSnaps[i];
+      const id = [...deductions.keys()][i];
+      if (!cs.exists) throw new Error('A candidate from an existing ballot no longer exists. No votes were changed.');
+      const oldVotes = Math.max(0, Number((cs.data() || {}).votes) || 0);
+      const amount = deductions.get(id);
+      if (oldVotes < amount) throw new Error('Existing candidate totals are lower than the ballots to be excluded. No votes were changed.');
+      tx.update(candidateRefs[i], { votes: oldVotes - amount });
+    }
+    for (const voterSnap of freshMembers) {
+      const prior = history.get(voterSnap.id);
+      if (!prior) continue;
+      tx.update(db.doc(`members/${voterSnap.id}`), {
+        supplementExcludedPortalBallot: { ...prior, excludedAt: now },
+        hasVoted: false,
+        votedCandidateIds: [],
+        votedAt: null,
+      });
+    }
+    tx.set(settingRef, { active: true, groupId: SUPPLEMENT_GROUP_ID, roundStarted: true, enabledAt: now, memberCount: memberSnap.size });
+  });
+  return { active: true, memberCount: memberSnap.size, excludedBallots, removedSelectionCount };
+}
+
+export async function deactivateSupplementalVoteMode(db) {
+  await db.doc('settings/supplementVoteMode').set({ active: false, disabledAt: new Date().toISOString() }, { merge: true });
+  return { active: false };
+}
+
+export async function getSupplementalVoteMode(db) {
+  const [snap, members] = await Promise.all([
+    db.doc('settings/supplementVoteMode').get(),
+    db.collection('members').where('supplementGroup', '==', SUPPLEMENT_GROUP_ID).get(),
+  ]);
+  return { ...(snap.exists ? snap.data() || {} : { active: false, roundStarted: false }), memberCount: members.size };
+}

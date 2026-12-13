@@ -6,6 +6,7 @@ import { writeAudit } from './_audit.js';
 import { deleteStalePresence, getPresenceSince, isSupabaseConfigured, listAllVoteAuditActors, listAudit } from './_supabase.js';
 import { electionEndStampFor, getElectionStatus } from './_election.js';
 import { addNewMembers, parseMemberCsv, previewMembers } from './_memberImport.js';
+import { activateSupplementalVoteMode, deactivateSupplementalVoteMode, getSupplementalVoteMode, importSupplementalRoster, previewSupplementalRoster } from './_supplemental.js';
 
 let getAdminDb, verifyToken, signToken;
 
@@ -189,6 +190,44 @@ async function handler(req, res) {
         const snap = await db.collection('members').get();
         // Admin Dashboard currently needs turnout counts only; avoid exporting the private roll.
         return res.json({ success: true, items: snap.docs.map(d => ({ hasVoted: Boolean(d.data().hasVoted) })) });
+      }
+      case 'previewSupplementalImport': {
+        try {
+          const preview = await previewSupplementalRoster(db, payload.csvText);
+          return res.json({ success: true, preview });
+        } catch (error) {
+          return res.status(400).json({ success: false, message: error.message || 'Supplemental CSV validation failed.' });
+        }
+      }
+      case 'importSupplementalVoters': {
+        try {
+          const result = await importSupplementalRoster(db, payload.csvText);
+          await writeAudit({ db, actor: 'admin', action: 'SUPPLEMENTAL_ROSTER_IMPORTED', details: { total: result.total, created: result.created, linked: result.linked } });
+          return res.json({ success: true, ...result });
+        } catch (error) {
+          return res.status(400).json({ success: false, message: error.message || 'Supplemental import failed. No vote data was changed.' });
+        }
+      }
+      case 'getSupplementalVoteMode': {
+        return res.json({ success: true, data: await getSupplementalVoteMode(db) });
+      }
+      case 'activateSupplementalVoteMode': {
+        try {
+          const result = await activateSupplementalVoteMode(db);
+          await writeAudit({ db, actor: 'admin', action: 'SUPPLEMENTAL_VOTING_ACTIVATED', details: result });
+          return res.json({ success: true, ...result });
+        } catch (error) {
+          return res.status(409).json({ success: false, message: error.message || 'Supplemental voting could not be activated. No votes were changed.' });
+        }
+      }
+      case 'deactivateSupplementalVoteMode': {
+        try {
+          const result = await deactivateSupplementalVoteMode(db);
+          await writeAudit({ db, actor: 'admin', action: 'SUPPLEMENTAL_VOTING_DEACTIVATED', details: result });
+          return res.json({ success: true, ...result });
+        } catch (error) {
+          return res.status(400).json({ success: false, message: error.message || 'Supplemental voting could not be stopped.' });
+        }
       }
       case 'previewMemberImport': {
         try {
