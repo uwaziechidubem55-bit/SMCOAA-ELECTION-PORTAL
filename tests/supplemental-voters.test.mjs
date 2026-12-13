@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getFakeFirestore } from './helpers/fake-firestore.mjs';
-import { activateSupplementalVoteMode, importSupplementalRoster, previewSupplementalRoster, SUPPLEMENT_GROUP_ID } from '../api/_supplemental.js';
+import { activateSupplementalVoteMode, deactivateSupplementalVoteMode, importSupplementalRoster, previewSupplementalRoster, SUPPLEMENT_GROUP_ID } from '../api/_supplemental.js';
 
 const csv = (phone = '08012345678') => `Supplement No,Member Name,Phone Number,Existing Register S/N,Existing Register Name,Existing Register Phone\n301,Ada Obi,${phone},1,Ada Obi,08000000001\n`;
 
@@ -64,6 +64,30 @@ test('activation does not clear no-selection vote flags without explicit adminis
   await assert.rejects(() => activateSupplementalVoteMode(db), /confirm that records with no saved selections should be cleared/i);
   assert.equal((await db.doc('members/1').get()).data().hasVoted, true);
   assert.equal((await db.doc('settings/supplementVoteMode').get()).exists, false);
+});
+
+test('a stopped supplemental round can append new voters without changing existing ballots, then resume without resets', async () => {
+  const db = getFakeFirestore();
+  db.reset();
+  db.seed('members/1', { sn: 1, name: 'Ada Obi', phoneNumber: '08000000001', hasVoted: false });
+  db.seed('candidates/c1', { name: 'One', votes: 3 });
+  await importSupplementalRoster(db, csv());
+  await activateSupplementalVoteMode(db);
+  await db.doc('members/1').set({ hasVoted: true, votedCandidateIds: ['c1'], votedAt: 'new-round-vote' }, { merge: true });
+  await db.doc('candidates/c1').set({ votes: 4 }, { merge: true });
+  await deactivateSupplementalVoteMode(db);
+  const appendedCsv = `${csv()}302,Bea New,08022223333,,,\n`;
+  const imported = await importSupplementalRoster(db, appendedCsv);
+  assert.equal(imported.created, 1);
+  assert.equal(imported.unchanged, 1);
+  assert.equal((await db.doc('members/supplement_302').get()).data().supplementLoginPhone, '08022223333');
+  assert.equal((await db.doc('members/1').get()).data().hasVoted, true);
+  assert.equal((await db.doc('candidates/c1').get()).data().votes, 4);
+  const resumed = await activateSupplementalVoteMode(db);
+  assert.equal(resumed.resumed, true);
+  assert.equal((await db.doc('settings/supplementVoteMode').get()).data().active, true);
+  assert.equal((await db.doc('members/1').get()).data().hasVoted, true);
+  assert.equal((await db.doc('candidates/c1').get()).data().votes, 4);
 });
 
 test('supplement CSV rejects duplicate phone numbers', async () => {

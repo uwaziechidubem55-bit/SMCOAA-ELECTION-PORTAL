@@ -529,12 +529,17 @@ export default function AdminDashboard() {
 
   const importSupplementCsv = async () => {
     if (!supplementCsv || !supplementPreview || supplementBusy) return;
-    if (!window.confirm(`Import ${supplementPreview.total} supplemental people as a separate access list? The original register fields and all existing ballots will remain unchanged until the special mode is activated.`)) return;
+    const importPrompt = supplementMode.roundStarted
+      ? `Add any new voters from this ${supplementPreview.total}-row CSV to the existing supplemental round? Existing supplemental voters will be left unchanged; existing ballots and candidate totals will not be modified. The mode must remain stopped while importing.`
+      : `Import ${supplementPreview.total} supplemental people as a separate access list? The original register fields and all existing ballots will remain unchanged until the special mode is activated.`;
+    if (!window.confirm(importPrompt)) return;
     setSupplementBusy(true); setSupplementMessage({ type: '', text: '' });
     try {
       const result = await adminApi('importSupplementalVoters', { csvText: supplementCsv });
       setSupplementMode(current => ({ ...current, groupId: result.groupId }));
-      setSupplementMessage({ type: 'success', text: `Supplement list saved: ${result.total} records (${result.linked} linked to existing members, ${result.created} new). Original register CSV was not overwritten.` });
+      setSupplementMessage({ type: 'success', text: result.unchanged !== undefined
+        ? `Supplement list checked: ${result.created} new voters added; ${result.unchanged} existing supplemental voters left unchanged. Existing ballots and totals were not modified.`
+        : `Supplement list saved: ${result.total} records (${result.linked} linked to existing members, ${result.created} new). Original register CSV was not overwritten.` });
       setSupplementCsv(''); setSupplementPreview(null);
       const input = document.getElementById('supplement-voters-csv'); if (input) input.value = '';
       await refreshSupplementMode();
@@ -543,12 +548,18 @@ export default function AdminDashboard() {
   };
 
   const activateSupplementMode = async () => {
-    if (!window.confirm('Enable voting for ONLY the supplemental list? Saved prior portal ballots with candidate selections will be archived and removed from candidate totals. For records marked voted but with no saved candidate selections, clear the voted flag and allow a fresh ballot; no candidate totals will change for those records. The original register CSV will not be changed. This action cannot be reset once started.')) return;
+    const resume = Boolean(supplementMode.roundStarted);
+    const prompt = resume
+      ? 'Resume the existing supplemental-only round? This will not reset ballots or change candidate totals.'
+      : 'Enable voting for ONLY the supplemental list? Saved prior portal ballots with candidate selections will be archived and removed from candidate totals. For records marked voted but with no saved candidate selections, clear the voted flag and allow a fresh ballot; no candidate totals will change for those records. The original register CSV will not be changed. This action cannot be reset once started.';
+    if (!window.confirm(prompt)) return;
     setSupplementBusy(true); setSupplementMessage({ type: '', text: '' });
     try {
       const result = await adminApi('activateSupplementalVoteMode', { confirmStaleNoVote: true });
       setSupplementMode(current => ({ ...current, ...result, active: true, roundStarted: true }));
-      setSupplementMessage({ type: 'success', text: `Supplement-only voting is active for ${result.memberCount} people. ${result.excludedBallots} saved portal ballots (${result.removedSelectionCount} selections) were removed from totals; ${result.staleFlagsCleared} no-selection flags were cleared under your confirmation.` });
+      setSupplementMessage({ type: 'success', text: result.resumed
+        ? `Supplement-only voting resumed for ${result.memberCount} people. Existing ballots and candidate totals were not changed.`
+        : `Supplement-only voting is active for ${result.memberCount} people. ${result.excludedBallots} saved portal ballots (${result.removedSelectionCount} selections) were removed from totals; ${result.staleFlagsCleared} no-selection flags were cleared under your confirmation.` });
     } catch (error) { setSupplementMessage({ type: 'error', text: error.message || 'Could not activate supplemental voting. No ballot totals were changed.' }); }
     finally { setSupplementBusy(false); }
   };
@@ -1140,7 +1151,7 @@ export default function AdminDashboard() {
 
             <div style={{ border: '2px solid #e5e1ec', borderRadius: 10, padding: 14, marginTop: 20, background: '#fcfbfe' }}>
               <h3 style={{ color: '#341D61', marginTop: 0 }}>🗳️ Supplemental-only voting access</h3>
-              <p style={{ color: '#555', lineHeight: 1.5 }}>Upload the separate supplemental CSV. It does not replace the original register CSV; Supplement No is separate from source S/N. When activated, only this group can submit ballots. Any prior portal ballots for this group are archived and removed from candidate totals immediately, so the next ballot is the one that counts. If the election has ended, activate this mode first, then set the future deadline under Election Settings and click Save Dates & Reopen Voting.</p>
+              <p style={{ color: '#555', lineHeight: 1.5 }}>Upload the separate supplemental CSV. It does not replace the original register CSV; Supplement No is separate from source S/N. When activated, only this group can submit ballots. Any prior portal ballots for this group are archived and removed from candidate totals immediately, so the next ballot is the one that counts. After the round has started, stop access before importing an updated full list; only new voters can be appended, existing voter rows and ballots are kept unchanged. Resume the same round afterward—do not activate a new round. If the election has ended, set the future deadline under Election Settings and click Save Dates & Reopen Voting.</p>
               <p style={{ margin: '6px 0 10px', fontSize: 13, color: '#5b5663' }}>Required headers: <code>Supplement No, Member Name, Phone Number</code>. For linking/correcting an existing member use optional <code>Existing Register S/N</code> or <code>Existing Register Name, Existing Register Phone</code>. Limit 100 people; phone numbers must be unique in the supplement.</p>
               <a href={`data:text/csv;charset=utf-8,${encodeURIComponent('Supplement No,Member Name,Phone Number,Existing Register S/N,Existing Register Name,Existing Register Phone\n301,Example Voter,08000000001,,,\n')}`} download="SMCOAA-supplemental-voters-template.csv" style={{ color: '#341D61', fontWeight: 700 }}>Download supplemental CSV template</a>
               <label htmlFor="supplement-voters-csv" style={{ display: 'block', margin: '12px 0 6px', fontWeight: 700, color: '#332b3e' }}>Choose supplemental CSV</label>
@@ -1148,7 +1159,7 @@ export default function AdminDashboard() {
               {supplementPreview && <p style={{ color: '#332b3e', margin: '10px 0' }}>Preview: {supplementPreview.total} people; {supplementPreview.linkedExisting} linked to existing records; {supplementPreview.toCreate} new records; {supplementPreview.priorVoted} marked voted, including {supplementPreview.priorWithoutSelections} without saved candidate selections.</p>}
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
                 <button onClick={importSupplementCsv} disabled={supplementBusy || !supplementPreview} style={{ ...btnPrimary, opacity: supplementBusy || !supplementPreview ? 0.55 : 1 }}>{supplementBusy ? 'Working…' : 'Import separate supplement list'}</button>
-                {!supplementMode.active && !supplementMode.roundStarted && supplementMode.memberCount > 0 && <button onClick={activateSupplementMode} disabled={supplementBusy} style={{ ...btnDanger, opacity: supplementBusy ? 0.55 : 1 }}>{supplementBusy ? 'Working…' : `Enable supplement-only voting (${supplementMode.memberCount})`}</button>}
+                {!supplementMode.active && supplementMode.memberCount > 0 && <button onClick={activateSupplementMode} disabled={supplementBusy} style={{ ...btnDanger, opacity: supplementBusy ? 0.55 : 1 }}>{supplementBusy ? 'Working…' : `${supplementMode.roundStarted ? 'Resume' : 'Enable'} supplement-only voting (${supplementMode.memberCount})`}</button>}
                 {supplementMode.active && <button onClick={stopSupplementMode} disabled={supplementBusy} style={btnDanger}>Stop supplement-only mode</button>}
                 <button onClick={refreshSupplementMode} disabled={supplementBusy} style={btnPrimary}>Refresh mode status</button>
               </div>

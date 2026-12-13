@@ -112,15 +112,31 @@ export async function importSupplementalRoster(db, csvText) {
   const modeRef = db.doc('settings/supplementVoteMode');
   const modeSnap = await modeRef.get();
   const currentMode = modeSnap.exists ? modeSnap.data() || {} : {};
-  if (currentMode.roundStarted || currentMode.active) throw new Error('The supplemental round has started; its voter list is locked.');
+  if (currentMode.active) throw new Error('Stop supplemental access before importing additions.');
   const rows = parseCsv(csvText);
   const snap = await db.collection('members').get();
-  const plans = identify(rows, snap.docs.map(docData));
+  const docs = snap.docs.map(docData);
+  const plans = identify(rows, docs);
+  const membersById = new Map(docs.map(d => [d.id, d.data]));
+  const existingSupplementNos = new Set(docs.filter(d => d.data.supplementGroup === SUPPLEMENT_GROUP_ID).map(d => Number(d.data.supplementNo)));
   const batch = db.batch();
-  let created = 0, linked = 0;
+  let created = 0, linked = 0, unchanged = 0;
   for (const row of plans) {
-    const ref = db.doc(`members/${row.existingId || `supplement_${row.supplementNo}`}`);
     const existing = Boolean(row.existingId);
+    const prior = existing ? membersById.get(row.existingId) : null;
+    if (currentMode.roundStarted && existing) {
+      const alreadyInGroup = prior?.supplementGroup === SUPPLEMENT_GROUP_ID
+        && Number(prior.supplementNo) === row.supplementNo
+        && normalisePhone(prior.supplementLoginPhone) === row.phone
+        && nameKey(prior.supplementDisplayName || prior.name) === nameKey(row.name);
+      if (!alreadyInGroup) throw new Error(`After a round starts, imports may only append new supplemental voters; ${row.name} would change or link an existing member.`);
+      unchanged += 1;
+      continue;
+    }
+    if (currentMode.roundStarted && existingSupplementNos.has(row.supplementNo)) {
+      throw new Error(`Supplement No ${row.supplementNo} is already assigned. New additions need unused supplement numbers.`);
+    }
+    const ref = db.doc(`members/${row.existingId || `supplement_${row.supplementNo}`}`);
     const fields = {
       supplementGroup: SUPPLEMENT_GROUP_ID,
       supplementNo: row.supplementNo,
@@ -137,8 +153,8 @@ export async function importSupplementalRoster(db, csvText) {
     batch.set(ref, fields, { merge: true });
     if (existing) linked += 1; else created += 1;
   }
-  await batch.commit();
-  return { total: plans.length, created, linked, groupId: SUPPLEMENT_GROUP_ID };
+  if (created || linked) await batch.commit();
+  return { total: plans.length, created, linked, unchanged, groupId: SUPPLEMENT_GROUP_ID };
 }
 
 export async function activateSupplementalVoteMode(db, { confirmStaleNoVote = false } = {}) {
@@ -148,13 +164,20 @@ export async function activateSupplementalVoteMode(db, { confirmStaleNoVote = fa
   let excludedBallots = 0;
   let removedSelectionCount = 0;
   let staleFlagsCleared = 0;
+  let resumed = false;
   await db.runTransaction(async (tx) => {
     excludedBallots = 0;
     removedSelectionCount = 0;
     staleFlagsCleared = 0;
+    resumed = false;
     const settingSnap = await tx.get(settingRef);
     const setting = settingSnap.exists ? settingSnap.data() || {} : {};
-    if (setting.roundStarted) throw new Error('Supplemental voting has already been opened once; it cannot be reset or re-enabled.');
+    if (setting.roundStarted) {
+      if (setting.active) throw new Error('Supplemental voting is already active.');
+      resumed = true;
+      tx.set(settingRef, { active: true, enabledAt: new Date().toISOString() }, { merge: true });
+      return;
+    }
     const memberRefs = memberSnap.docs.map(d => db.doc(`members/${d.id}`));
     const freshMembers = [];
     for (const ref of memberRefs) freshMembers.push(await tx.get(ref));
@@ -210,7 +233,7 @@ export async function activateSupplementalVoteMode(db, { confirmStaleNoVote = fa
     }
     tx.set(settingRef, { active: true, groupId: SUPPLEMENT_GROUP_ID, roundStarted: true, enabledAt: now, memberCount: memberSnap.size, excludedBallots, removedSelectionCount, staleFlagsCleared });
   });
-  return { active: true, memberCount: memberSnap.size, excludedBallots, removedSelectionCount, staleFlagsCleared };
+  return { active: true, resumed, memberCount: memberSnap.size, excludedBallots, removedSelectionCount, staleFlagsCleared };
 }
 
 export async function deactivateSupplementalVoteMode(db) {
