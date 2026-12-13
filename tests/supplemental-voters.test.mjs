@@ -128,6 +128,27 @@ test('stopped-round roster import can link an unvoted original-register member w
   assert.equal((await db.doc('candidates/c1').get()).data().votes, 6);
 });
 
+test('linking a previously voted register member archives the ballot, subtracts its selections, and clears the voter flag atomically', async () => {
+  const db = getFakeFirestore();
+  db.reset();
+  db.seed('members/1', { sn: 1, name: 'Ada Obi', phoneNumber: '08000000001', hasVoted: false });
+  db.seed('members/104', { sn: 104, name: 'Emagboron Emmanuel Ewoma', phoneNumber: '08030958444', hasVoted: true, votedCandidateIds: ['c1'], votedAt: 'old-vote' });
+  db.seed('candidates/c1', { votes: 4 });
+  await importSupplementalRoster(db, csv());
+  await activateSupplementalVoteMode(db);
+  await deactivateSupplementalVoteMode(db);
+  const updatedRoster = `${csv()}329,Emagboron Emmanuel Ewoma,08030958444,104,Emagboron Emmanuel Ewoma,08030958444\n`;
+  const result = await importSupplementalRoster(db, updatedRoster);
+  assert.equal(result.excludedBallots, 1);
+  assert.equal(result.removedSelectionCount, 1);
+  const linked = (await db.doc('members/104').get()).data();
+  assert.equal(linked.supplementGroup, SUPPLEMENT_GROUP_ID);
+  assert.equal(linked.hasVoted, false);
+  assert.deepEqual(linked.votedCandidateIds, []);
+  assert.deepEqual(linked.supplementExcludedPortalBallot.candidateIds, ['c1']);
+  assert.equal((await db.doc('candidates/c1').get()).data().votes, 3);
+});
+
 test('replacement import fails closed if an omitted voter has saved candidate selections', async () => {
   const db = getFakeFirestore();
   db.reset();

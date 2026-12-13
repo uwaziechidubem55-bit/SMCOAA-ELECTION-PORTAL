@@ -202,7 +202,7 @@ async function handler(req, res) {
       case 'importSupplementalVoters': {
         try {
           const result = await importSupplementalRoster(db, payload.csvText);
-          await writeAudit({ db, actor: 'admin', action: 'SUPPLEMENTAL_ROSTER_IMPORTED', details: { total: result.total, created: result.created, linked: result.linked } });
+          await writeAudit({ db, actor: 'admin', action: 'SUPPLEMENTAL_ROSTER_IMPORTED', details: { total: result.total, created: result.created, linked: result.linked, unchanged: result.unchanged || 0, revoked: result.revoked || 0, excludedBallots: result.excludedBallots || 0, removedSelectionCount: result.removedSelectionCount || 0, staleFlagsCleared: result.staleFlagsCleared || 0 } });
           return res.json({ success: true, ...result });
         } catch (error) {
           return res.status(400).json({ success: false, message: error.message || 'Supplemental import failed. No vote data was changed.' });

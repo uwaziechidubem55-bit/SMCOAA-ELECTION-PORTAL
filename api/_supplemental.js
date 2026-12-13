@@ -108,6 +108,106 @@ export async function previewSupplementalRoster(db, csvText) {
   return { total: plans.length, toCreate: plans.filter(p => p.create).length, linkedExisting: plans.filter(p => !p.create).length, priorVoted: priorVotedPlans.length, priorWithoutSelections, supplementNumbers: plans.map(p => p.supplementNo) };
 }
 
+async function importSupplementalRosterDuringRound(db, rows, plans, docs, currentMode) {
+  const settingRef = db.doc('settings/supplementVoteMode');
+  const incomingExistingIds = new Set(plans.map(p => p.existingId).filter(Boolean));
+  const rowRefs = plans.map(p => ({ plan: p, ref: db.doc(`members/${p.existingId || `supplement_${p.supplementNo}`}`) }));
+  const refsByPath = new Map(rowRefs.map(x => [x.ref.path, x.ref]));
+  for (const d of docs.filter(d => d.data.supplementGroup === SUPPLEMENT_GROUP_ID)) {
+    refsByPath.set(`members/${d.id}`, db.doc(`members/${d.id}`));
+  }
+  let created = 0, linked = 0, unchanged = 0, revoked = 0, excludedBallots = 0, removedSelectionCount = 0, staleFlagsCleared = 0;
+  await db.runTransaction(async tx => {
+    const settingSnap = await tx.get(settingRef);
+    const setting = settingSnap.exists ? settingSnap.data() || {} : {};
+    if (!setting.roundStarted || setting.active) throw new Error('Supplemental access status changed. Stop access and refresh the page before importing.');
+    const freshSnaps = new Map();
+    for (const [path, ref] of refsByPath) freshSnaps.set(path, await tx.get(ref));
+    const freshData = new Map([...freshSnaps].map(([path, snap]) => [path, snap.exists ? snap.data() || {} : null]));
+    const deductions = new Map();
+    const links = [];
+    const creates = [];
+    const omitted = [];
+    for (const { plan, ref } of rowRefs) {
+      const prior = freshData.get(ref.path);
+      if (plan.existingId && !prior) throw new Error(`Existing register record for ${plan.name} changed; no roster changes were made.`);
+      if (!plan.existingId && prior) throw new Error(`A voter record for ${plan.name} already exists; refresh and resolve the matching record before import.`);
+      if (prior?.supplementGroup === SUPPLEMENT_GROUP_ID) {
+        const exact = Number(prior.supplementNo) === plan.supplementNo
+          && normalisePhone(prior.supplementLoginPhone) === plan.phone
+          && nameKey(prior.supplementDisplayName || prior.name) === nameKey(plan.name);
+        if (!exact) throw new Error(`Existing supplemental record for ${plan.name} does not match the CSV. No roster changes were made.`);
+        unchanged += 1;
+        continue;
+      }
+      if (prior?.supplementGroup) throw new Error(`${plan.name} is already assigned to another supplemental group. No roster changes were made.`);
+      if (prior) {
+        const oldIds = Array.isArray(prior.votedCandidateIds) ? [...new Set(prior.votedCandidateIds.filter(x => typeof x === 'string' && x))] : [];
+        if (!prior.hasVoted && oldIds.length) throw new Error(`${plan.name} has saved candidate selections but is not marked voted. Reconcile that record before import; no changes were made.`);
+        for (const id of oldIds) deductions.set(id, (deductions.get(id) || 0) + 1);
+        if (prior.hasVoted && oldIds.length) {
+          links.push({ plan, ref, prior, candidateIds: oldIds });
+          excludedBallots += 1;
+          removedSelectionCount += oldIds.length;
+        } else {
+          links.push({ plan, ref, prior, candidateIds: [] });
+          if (prior.hasVoted) staleFlagsCleared += 1;
+        }
+      } else creates.push({ plan, ref });
+    }
+    for (const [path, data] of freshData) {
+      if (!data || data.supplementGroup !== SUPPLEMENT_GROUP_ID || incomingExistingIds.has(path.slice('members/'.length))) continue;
+      const oldIds = Array.isArray(data.votedCandidateIds) ? data.votedCandidateIds.filter(x => typeof x === 'string' && x) : [];
+      if (oldIds.length) throw new Error(`Cannot remove ${data.supplementDisplayName || data.name} from the active-round roster: a saved ballot exists. Reconcile that ballot and candidate totals first; no roster changes were made.`);
+      omitted.push({ ref: db.doc(path), data });
+    }
+    const candidateIds = [...deductions.keys()];
+    const candidateSnaps = [];
+    for (const id of candidateIds) candidateSnaps.push(await tx.get(db.doc(`candidates/${id}`)));
+    for (let i = 0; i < candidateIds.length; i += 1) {
+      const snap = candidateSnaps[i];
+      const id = candidateIds[i];
+      const total = Math.max(0, Number((snap.data() || {}).votes) || 0);
+      if (!snap.exists || total < deductions.get(id)) throw new Error('Candidate totals cannot safely account for a linked member’s prior ballot. No roster changes were made.');
+    }
+    const now = new Date().toISOString();
+    for (let i = 0; i < candidateIds.length; i += 1) {
+      const id = candidateIds[i];
+      const total = Math.max(0, Number(candidateSnaps[i].data()?.votes) || 0);
+      tx.update(db.doc(`candidates/${id}`), { votes: total - deductions.get(id) });
+    }
+    for (const { ref, data } of omitted) {
+      tx.set(ref, {
+        supplementGroup: null, supplementNo: null, supplementLoginPhone: null,
+        hasVoted: false, votedCandidateIds: [], votedAt: null,
+        supplementRosterRevocation: { revokedAt: now, reason: 'Omitted from the replacement supplemental roster; no candidate selections were saved.', previousSupplementNo: data.supplementNo ?? null },
+      }, { merge: true });
+      revoked += 1;
+    }
+    for (const { plan, ref, prior, candidateIds: oldIds } of links) {
+      tx.set(ref, {
+        supplementGroup: SUPPLEMENT_GROUP_ID,
+        supplementNo: plan.supplementNo,
+        supplementDisplayName: plan.name,
+        supplementLoginPhone: plan.phone,
+        ...(oldIds.length ? {
+          supplementExcludedPortalBallot: { candidateIds: oldIds, votedAt: prior.votedAt || null, excludedAt: now, reason: 'Prior portal ballot removed when linked into the supplemental round.' },
+          hasVoted: false, votedCandidateIds: [], votedAt: null,
+        } : prior.hasVoted ? {
+          supplementStaleVoteFlagCorrection: { oldVotedAt: prior.votedAt || null, correctedAt: now, reason: 'No candidate selections were saved; flag cleared when linked into the supplemental round.' },
+          hasVoted: false, votedCandidateIds: [], votedAt: null,
+        } : {}),
+      }, { merge: true });
+      linked += 1;
+    }
+    for (const { plan, ref } of creates) {
+      tx.create(ref, { name: plan.name, phoneNumber: plan.phone, supplementGroup: SUPPLEMENT_GROUP_ID, supplementNo: plan.supplementNo, supplementDisplayName: plan.name, supplementLoginPhone: plan.phone, eligible: true, hasVoted: false, createdAt: now });
+      created += 1;
+    }
+  });
+  return { total: plans.length, created, linked, unchanged, revoked, excludedBallots, removedSelectionCount, staleFlagsCleared, groupId: SUPPLEMENT_GROUP_ID };
+}
+
 export async function importSupplementalRoster(db, csvText) {
   const modeRef = db.doc('settings/supplementVoteMode');
   const modeSnap = await modeRef.get();
@@ -117,6 +217,7 @@ export async function importSupplementalRoster(db, csvText) {
   const snap = await db.collection('members').get();
   const docs = snap.docs.map(docData);
   const plans = identify(rows, docs);
+  if (currentMode.roundStarted) return importSupplementalRosterDuringRound(db, rows, plans, docs, currentMode);
   const membersById = new Map(docs.map(d => [d.id, d.data]));
   const existingSupplementNos = new Set(docs.filter(d => d.data.supplementGroup === SUPPLEMENT_GROUP_ID).map(d => Number(d.data.supplementNo)));
   const batch = db.batch();
