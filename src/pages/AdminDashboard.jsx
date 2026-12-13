@@ -662,6 +662,10 @@ export default function AdminDashboard() {
       setManualResultsMsg({ type: 'error', text: 'The voted and did-not-vote counts must add up to the eligible-voter count.' });
       return false;
     }
+    if (manualResultsForm.candidates.some(c => Number(c.votes) > counts[0])) {
+      setManualResultsMsg({ type: 'error', text: 'A candidate’s Votes Cast cannot exceed the eligible-voter count.' });
+      return false;
+    }
     if (!String(manualResultsForm.title || '').trim() || !String(manualResultsForm.eventDate || '').trim() || !String(manualResultsForm.academicYear || '').trim()) {
       setManualResultsMsg({ type: 'error', text: 'Enter the report title, election date, and academic year.' });
       return false;
@@ -1594,13 +1598,14 @@ export default function AdminDashboard() {
               <h3 style={{ color: '#341D61', margin: '16px 0 8px' }}>Candidates and positions ({manualResultsForm.candidates.length})</h3>
               <p style={{ color: '#655d70', fontSize: 13 }}>The starting entries follow your pasted list and scores. Edit any name, position, or vote count before saving.</p>
               <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', minWidth: 720, borderCollapse: 'collapse' }}>
-                  <thead><tr style={{ background: '#341D61', color: 'white' }}><th style={{ padding: 9 }}>No.</th><th style={{ padding: 9, textAlign: 'left' }}>Candidate name</th><th style={{ padding: 9, textAlign: 'left' }}>Position</th><th style={{ padding: 9 }}>Votes Cast</th></tr></thead>
+                <table style={{ width: '100%', minWidth: 820, borderCollapse: 'collapse' }}>
+                  <thead><tr style={{ background: '#341D61', color: 'white' }}><th style={{ padding: 9 }}>No.</th><th style={{ padding: 9, textAlign: 'left' }}>Candidate name</th><th style={{ padding: 9, textAlign: 'left' }}>Position</th><th style={{ padding: 9 }}>Votes Cast</th><th style={{ padding: 9 }}>Votes Not Cast</th></tr></thead>
                   <tbody>{manualResultsForm.candidates.map((candidate, index) => <tr key={index} style={{ background: index % 2 ? '#fff' : '#f8f6fb' }}>
                     <td style={{ border: '1px solid #e4dfeb', padding: 7, textAlign: 'center' }}>{index + 1}</td>
                     <td style={{ border: '1px solid #e4dfeb', padding: 6 }}><input aria-label={`Candidate ${index + 1} name`} value={candidate.name} onChange={e => updateManualCandidate(index, 'name', e.target.value)} style={{ ...inputStyle, marginBottom: 0 }} /></td>
                     <td style={{ border: '1px solid #e4dfeb', padding: 6 }}><input aria-label={`Candidate ${index + 1} position`} value={candidate.position} onChange={e => updateManualCandidate(index, 'position', e.target.value)} style={{ ...inputStyle, marginBottom: 0 }} /></td>
-                    <td style={{ border: '1px solid #e4dfeb', padding: 6 }}><input aria-label={`Candidate ${index + 1} votes`} type="number" min="0" step="1" value={candidate.votes} onChange={e => updateManualCandidate(index, 'votes', e.target.value)} style={{ ...inputStyle, marginBottom: 0, maxWidth: 110 }} /></td>
+                    <td style={{ border: '1px solid #e4dfeb', padding: 6 }}><input aria-label={`Candidate ${index + 1} votes cast`} type="number" min="0" step="1" value={candidate.votes} onChange={e => updateManualCandidate(index, 'votes', e.target.value)} style={{ ...inputStyle, marginBottom: 0, maxWidth: 110 }} /></td>
+                    <td style={{ border: '1px solid #e4dfeb', padding: 8, textAlign: 'center', fontWeight: 700, color: '#8a3d08' }}>{String(manualResultsForm.eligibleVoters).trim() && String(candidate.votes).trim() !== '' ? Number(manualResultsForm.eligibleVoters) - Number(candidate.votes) : '—'}</td>
                   </tr>)}</tbody>
                 </table>
               </div>
@@ -1620,8 +1625,8 @@ export default function AdminDashboard() {
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 10, margin: '16px 0 22px' }}>
                     {[['Eligible voters', manualResultsForm.eligibleVoters], ['Voters who voted', manualResultsForm.votersVoted], ['Did not vote', manualResultsForm.votersNotVoted]].map(([label, value]) => <div key={label} style={{ border: '1px solid #ddd6e8', borderRadius: 8, padding: 12, textAlign: 'center', background: '#f8f6fb' }}><div style={{ color: '#655d70', fontSize: 12 }}>{label}</div><strong style={{ color: '#341D61', fontSize: 23 }}>{value}</strong></div>)}
                   </div>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}><thead><tr style={{ background: '#341D61', color: '#fff' }}><th style={{ padding: 9 }}>S/N</th><th style={{ padding: 9, textAlign: 'left' }}>Candidate</th><th style={{ padding: 9, textAlign: 'left' }}>Position</th><th style={{ padding: 9 }}>Votes Cast</th></tr></thead><tbody>{manualResultsForm.candidates.map((candidate, index) => <tr key={index} style={{ background: index % 2 ? '#fff' : '#f7f5fa' }}><td style={{ border: '1px solid #ddd', padding: 8, textAlign: 'center' }}>{index + 1}</td><td style={{ border: '1px solid #ddd', padding: 8, fontWeight: 700, color: '#341D61' }}>{candidate.name}</td><td style={{ border: '1px solid #ddd', padding: 8 }}>{candidate.position}</td><td style={{ border: '1px solid #ddd', padding: 8, textAlign: 'center', fontWeight: 700 }}>{candidate.votes}</td></tr>)}</tbody></table>
-                  <p style={{ color: '#6b6472', fontSize: 11, marginTop: 18 }}>Prepared from manually entered election results. Report generated {new Date().toLocaleDateString('en-NG')}.</p>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}><thead><tr style={{ background: '#341D61', color: '#fff' }}><th style={{ padding: 9 }}>S/N</th><th style={{ padding: 9, textAlign: 'left' }}>Candidate</th><th style={{ padding: 9, textAlign: 'left' }}>Position</th><th style={{ padding: 9 }}>Votes Cast</th><th style={{ padding: 9 }}>Votes Not Cast</th></tr></thead><tbody>{manualResultsForm.candidates.map((candidate, index) => <tr key={index} style={{ background: index % 2 ? '#fff' : '#f7f5fa' }}><td style={{ border: '1px solid #ddd', padding: 8, textAlign: 'center' }}>{index + 1}</td><td style={{ border: '1px solid #ddd', padding: 8, fontWeight: 700, color: '#341D61' }}>{candidate.name}</td><td style={{ border: '1px solid #ddd', padding: 8 }}>{candidate.position}</td><td style={{ border: '1px solid #ddd', padding: 8, textAlign: 'center', fontWeight: 700 }}>{candidate.votes}</td><td style={{ border: '1px solid #ddd', padding: 8, textAlign: 'center' }}>{Number(manualResultsForm.eligibleVoters) - Number(candidate.votes)}</td></tr>)}</tbody></table>
+                  <p style={{ color: '#6b6472', fontSize: 11, marginTop: 18 }}>“Votes Not Cast” is calculated per listed candidate as eligible voters minus that candidate’s votes. Prepared from manually entered election results. Report generated {new Date().toLocaleDateString('en-NG')}.</p>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 48, marginTop: 48, color: '#555', fontSize: 12, textAlign: 'center' }}><div style={{ borderTop: '1px solid #777', paddingTop: 8 }}>Chairman</div><div style={{ borderTop: '1px solid #777', paddingTop: 8 }}>Electoral Officer</div></div>
                 </div>
               </div>

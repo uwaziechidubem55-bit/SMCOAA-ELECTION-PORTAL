@@ -444,6 +444,15 @@ test('manual results report is saved separately and never overwrites live result
   assert.deepEqual(db.read('electionData/results'), { candidates: [{ name: 'Live candidate', votes: 777 }] });
 });
 
+test('manual results report rejects candidate vote totals greater than eligible voters', async () => {
+  const response = await admin('saveManualResultsReport', { data: {
+    title: 'Manual report', eventDate: '11 & 12 December 2026', academicYear: '2026/2027',
+    eligibleVoters: 10, votersVoted: 10, votersNotVoted: 0,
+    candidates: Array.from({ length: 13 }, (_, i) => ({ name: `Winner ${i + 1}`, position: `Position ${i + 1}`, votes: i === 0 ? 11 : 0 })),
+  } });
+  assert.equal(response.statusCode, 400);
+});
+
 test('manual results report rejects inconsistent turnout counts', async () => {
   const response = await admin('saveManualResultsReport', { data: {
     title: 'Manual report', eventDate: '11 & 12 December 2026', academicYear: '2026/2027',

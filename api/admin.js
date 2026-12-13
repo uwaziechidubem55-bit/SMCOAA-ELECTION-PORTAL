@@ -303,11 +303,11 @@ async function handler(req, res) {
           || entries.length !== 13
           || entries.some(c => !c || typeof c.name !== 'string' || !c.name.trim() || c.name.trim().length > 140
             || typeof c.position !== 'string' || !c.position.trim() || c.position.trim().length > 100
-            || !Number.isInteger(c.votes) || c.votes < 0 || c.votes > 1000000)
+            || !Number.isInteger(c.votes) || c.votes < 0 || c.votes > 1000000 || c.votes > counters[0])
           || typeof source.title !== 'string' || !source.title.trim() || source.title.trim().length > 140
           || typeof source.eventDate !== 'string' || !source.eventDate.trim() || source.eventDate.trim().length > 120
           || typeof source.academicYear !== 'string' || !source.academicYear.trim() || source.academicYear.trim().length > 30) {
-          return res.status(400).json({ success: false, message: 'Manual report needs a title, event date, academic year, 13 valid candidate rows, and whole-number turnout counts that add up.' });
+          return res.status(400).json({ success: false, message: 'Manual report needs a title, event date, academic year, 13 valid candidate rows, vote totals no greater than eligible voters, and turnout counts that add up.' });
         }
         const report = {
           title: source.title.trim(), eventDate: source.eventDate.trim(), academicYear: source.academicYear.trim(),
