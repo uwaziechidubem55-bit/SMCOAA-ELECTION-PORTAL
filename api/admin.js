@@ -40,6 +40,21 @@ function isAdmin(req) {
   }
 }
 
+const DEFAULT_MANUAL_RESULT_CANDIDATES = [
+  { name: 'Paul Oghogho Ogba', position: 'President', votes: 185 },
+  { name: 'Asanakpo Enifome Christabel', position: 'Vice President', votes: 169 },
+  { name: 'Uteno Young', position: 'Secretary General', votes: 166 },
+  { name: 'Enemose Edith Ajiroghene', position: 'Treasurer', votes: 168 },
+  { name: 'Samson Ogagaoghene Egurefa', position: 'Assistant Secretary', votes: 181 },
+  { name: 'Elo Anita Iruafemi', position: 'Financial Secretary', votes: 182 },
+  { name: 'Oke Umukoro Okunu', position: 'Program Coordinator', votes: 188 },
+  { name: 'Utiome Solomon Matthew', position: 'Publicity Secretary', votes: 164 },
+  { name: 'Paulette Akpoveso', position: 'Welfare Coordinator', votes: 170 },
+  { name: 'Christopher Agbagbatu', position: 'Project Coordinator', votes: 179 },
+  { name: 'Elohor Clinton Onovwede', position: 'Assistant Programs Coordinator', votes: 170 },
+  { name: 'Blessed Joyclemens Eradajire', position: 'Assistant Project Coordinator', votes: 170 },
+  { name: 'Santre Clinton Onovede', position: 'Assistant Programs Director', votes: 170 },
+];
 const serializeTs = (ts) => {
   if (!ts) return null;
   if (typeof ts.toDate === 'function') return ts.toDate().toISOString();
@@ -270,6 +285,39 @@ async function handler(req, res) {
       case 'saveResults': {
         await db.doc('electionData/results').set(payload.data, { merge: true });
         return res.json({ success: true });
+      }
+      case 'getManualResultsReport': {
+        const snap = await db.doc('electionData/manualResultsReport').get();
+        const draft = {
+          title: 'SMCOAA Election Results', eventDate: '11 & 12 December 2026', academicYear: '2026/2027',
+          eligibleVoters: '', votersVoted: '', votersNotVoted: '', candidates: DEFAULT_MANUAL_RESULT_CANDIDATES,
+        };
+        return res.json({ success: true, data: snap.exists ? snap.data() : draft, saved: snap.exists });
+      }
+      case 'saveManualResultsReport': {
+        const source = payload.data && typeof payload.data === 'object' ? payload.data : {};
+        const counters = ['eligibleVoters', 'votersVoted', 'votersNotVoted'].map(key => source[key]);
+        const entries = Array.isArray(source.candidates) ? source.candidates : [];
+        if (counters.some(value => !Number.isInteger(value) || value < 0)
+          || counters[1] + counters[2] !== counters[0]
+          || entries.length !== 13
+          || entries.some(c => !c || typeof c.name !== 'string' || !c.name.trim() || c.name.trim().length > 140
+            || typeof c.position !== 'string' || !c.position.trim() || c.position.trim().length > 100
+            || !Number.isInteger(c.votes) || c.votes < 0 || c.votes > 1000000)
+          || typeof source.title !== 'string' || !source.title.trim() || source.title.trim().length > 140
+          || typeof source.eventDate !== 'string' || !source.eventDate.trim() || source.eventDate.trim().length > 120
+          || typeof source.academicYear !== 'string' || !source.academicYear.trim() || source.academicYear.trim().length > 30) {
+          return res.status(400).json({ success: false, message: 'Manual report needs a title, event date, academic year, 13 valid candidate rows, and whole-number turnout counts that add up.' });
+        }
+        const report = {
+          title: source.title.trim(), eventDate: source.eventDate.trim(), academicYear: source.academicYear.trim(),
+          eligibleVoters: counters[0], votersVoted: counters[1], votersNotVoted: counters[2],
+          candidates: entries.map(c => ({ name: c.name.trim(), position: c.position.trim(), votes: c.votes })),
+          savedAt: new Date().toISOString(),
+        };
+        await db.doc('electionData/manualResultsReport').set(report);
+        await writeAudit({ db, actor: 'admin', action: 'MANUAL_RESULTS_REPORT_SAVED', details: { candidateCount: 13, eligibleVoters: counters[0], votersVoted: counters[1], votersNotVoted: counters[2] } });
+        return res.json({ success: true, data: report });
       }
       
 

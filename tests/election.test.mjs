@@ -425,6 +425,34 @@ test('Admin API failures do not expose internal Firestore error details', async 
   }
 });
 
+test('manual results report is saved separately and never overwrites live results', async () => {
+  db.reset();
+  const candidates = Array.from({ length: 13 }, (_, i) => ({ name: `Winner ${i + 1}`, position: `Position ${i + 1}`, votes: 10 + i }));
+  db.seed('electionData/results', { candidates: [{ name: 'Live candidate', votes: 777 }] });
+  const draft = await admin('getManualResultsReport');
+  assert.equal(draft.body.saved, false);
+  assert.equal(draft.body.data.candidates.length, 13);
+  assert.equal(draft.body.data.candidates[12].position, 'Assistant Programs Director');
+  const saved = await admin('saveManualResultsReport', { data: {
+    title: 'Manual report', eventDate: '11 & 12 December 2026', academicYear: '2026/2027',
+    eligibleVoters: 400, votersVoted: 350, votersNotVoted: 50, candidates,
+  } });
+  assert.equal(saved.statusCode, 200);
+  assert.equal(saved.body.data.candidates.length, 13);
+  const loaded = await admin('getManualResultsReport');
+  assert.equal(loaded.body.data.eligibleVoters, 400);
+  assert.deepEqual(db.read('electionData/results'), { candidates: [{ name: 'Live candidate', votes: 777 }] });
+});
+
+test('manual results report rejects inconsistent turnout counts', async () => {
+  const response = await admin('saveManualResultsReport', { data: {
+    title: 'Manual report', eventDate: '11 & 12 December 2026', academicYear: '2026/2027',
+    eligibleVoters: 10, votersVoted: 8, votersNotVoted: 1,
+    candidates: Array.from({ length: 13 }, (_, i) => ({ name: `Winner ${i + 1}`, position: `Position ${i + 1}`, votes: i })),
+  } });
+  assert.equal(response.statusCode, 400);
+});
+
 test('saving other main settings still works and is not disturbed', async () => {
   await admin('saveMainSettings', { data: { activeMode: 'formPurchase' } });
   assert.deepEqual(db.read('settings/main'), { activeMode: 'formPurchase' });

@@ -1,12 +1,19 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { adminApi } from '../utils/adminApi';
+import { parseManualResultsText } from '../utils/manualResults.js';
 import { winnersByPosition, positionKey } from '../utils/positions';
 import { SkeletonBox, StatsGridSkeleton } from '../components/Skeleton';
 
 const MAX_PER_POSITION = 5;
 const MAX_PHOTO_KB = 500; // Max candidate photo size in KB (passport-photo size)
 const ALLOWED_PHOTO_TYPES = ['image/jpeg', 'image/jpg'];
+
+const createManualReportDraft = () => ({
+  title: 'SMCOAA Election Results', eventDate: '11 & 12 December 2026', academicYear: '2026/2027',
+  eligibleVoters: '', votersVoted: '', votersNotVoted: '',
+  candidates: Array.from({ length: 13 }, () => ({ name: '', position: '', votes: '' })),
+});
 
 // Admin data refresh is manual/on-demand to avoid repeatedly scanning the full voter roll.
 const EMPTY_ELECTION_SETTINGS = {
@@ -210,6 +217,14 @@ export default function AdminDashboard() {
   const [resultsGenerated, setResultsGenerated] = useState(false);
   const [printLoading, setPrintLoading] = useState(false);
   const [printMsg, setPrintMsg] = useState('');
+
+  // ===================== MANUAL RESULTS REPORT STATE =====================
+  const [manualResultsForm, setManualResultsForm] = useState(createManualReportDraft);
+  const [manualResultsSaved, setManualResultsSaved] = useState(false);
+  const [manualResultsGenerated, setManualResultsGenerated] = useState(false);
+  const [manualResultsBusy, setManualResultsBusy] = useState(false);
+  const [manualResultsMsg, setManualResultsMsg] = useState({ type: '', text: '' });
+  const [manualResultsPaste, setManualResultsPaste] = useState('');
 
   // ===================== ACTIVATION STATE =====================
   const [activeMode, setActiveMode] = useState('none');
@@ -583,6 +598,103 @@ export default function AdminDashboard() {
   }, []);
 
 
+  const loadManualResultsReport = async () => {
+    setManualResultsMsg({ type: '', text: '' });
+    try {
+      const response = await adminApi('getManualResultsReport');
+      const saved = response.data;
+      if (saved) {
+        setManualResultsForm({
+          ...createManualReportDraft(), ...saved,
+          eligibleVoters: String(saved.eligibleVoters ?? ''),
+          votersVoted: String(saved.votersVoted ?? ''),
+          votersNotVoted: String(saved.votersNotVoted ?? ''),
+          candidates: Array.isArray(saved.candidates) ? saved.candidates.map(c => ({ ...c, votes: String(c.votes ?? '') })) : createManualReportDraft().candidates,
+        });
+        setManualResultsSaved(Boolean(response.saved));
+      } else {
+        setManualResultsForm(createManualReportDraft());
+        setManualResultsSaved(false);
+      }
+      setManualResultsGenerated(false);
+    } catch (error) {
+      setManualResultsMsg({ type: 'error', text: error.message || 'Could not load the saved manual report.' });
+    }
+  };
+
+  const updateManualReport = (field, value) => {
+    setManualResultsForm(current => ({ ...current, [field]: value }));
+    setManualResultsSaved(false);
+    setManualResultsGenerated(false);
+  };
+
+  const updateManualCandidate = (index, field, value) => {
+    setManualResultsForm(current => ({ ...current, candidates: current.candidates.map((candidate, i) => i === index ? { ...candidate, [field]: value } : candidate) }));
+    setManualResultsSaved(false);
+    setManualResultsGenerated(false);
+  };
+
+  const parsePastedManualResults = () => {
+    try {
+      const parsed = parseManualResultsText(manualResultsPaste);
+      setManualResultsForm(current => ({
+        ...current,
+        candidates: parsed.candidates,
+        ...(parsed.turnout.eligibleVoters !== null ? { eligibleVoters: String(parsed.turnout.eligibleVoters) } : {}),
+        ...(parsed.turnout.votersVoted !== null ? { votersVoted: String(parsed.turnout.votersVoted) } : {}),
+        ...(parsed.turnout.votersNotVoted !== null ? { votersNotVoted: String(parsed.turnout.votersNotVoted) } : {}),
+      }));
+      setManualResultsSaved(false);
+      setManualResultsGenerated(false);
+      setManualResultsMsg({ type: 'success', text: 'Parsed all 13 entries in pasted order. Review the names, positions, votes, and turnout counts before saving.' });
+    } catch (error) {
+      setManualResultsMsg({ type: 'error', text: error.message || 'Could not parse the pasted results list.' });
+    }
+  };
+
+  const saveManualResultsReport = async () => {
+    const counts = ['eligibleVoters', 'votersVoted', 'votersNotVoted'].map(key => Number(manualResultsForm[key]));
+    if (['eligibleVoters', 'votersVoted', 'votersNotVoted'].some(key => String(manualResultsForm[key] ?? '').trim() === '') || counts.some(value => !Number.isInteger(value) || value < 0)) {
+      setManualResultsMsg({ type: 'error', text: 'Enter whole numbers for eligible voters, voters who voted, and voters who did not vote.' });
+      return false;
+    }
+    if (counts[1] + counts[2] !== counts[0]) {
+      setManualResultsMsg({ type: 'error', text: 'The voted and did-not-vote counts must add up to the eligible-voter count.' });
+      return false;
+    }
+    if (!String(manualResultsForm.title || '').trim() || !String(manualResultsForm.eventDate || '').trim() || !String(manualResultsForm.academicYear || '').trim()) {
+      setManualResultsMsg({ type: 'error', text: 'Enter the report title, election date, and academic year.' });
+      return false;
+    }
+    if (!Array.isArray(manualResultsForm.candidates) || manualResultsForm.candidates.length !== 13
+      || manualResultsForm.candidates.some(c => !String(c.name || '').trim() || !String(c.position || '').trim() || String(c.votes ?? '').trim() === '' || !Number.isInteger(Number(c.votes)) || Number(c.votes) < 0)) {
+      setManualResultsMsg({ type: 'error', text: 'Complete all 13 candidate names, positions, and non-negative whole-number vote totals.' });
+      return false;
+    }
+    setManualResultsBusy(true);
+    setManualResultsMsg({ type: '', text: '' });
+    try {
+      const data = {
+        title: String(manualResultsForm.title).trim(), eventDate: String(manualResultsForm.eventDate).trim(),
+        academicYear: String(manualResultsForm.academicYear).trim(), eligibleVoters: counts[0], votersVoted: counts[1], votersNotVoted: counts[2],
+        candidates: manualResultsForm.candidates.map(c => ({ name: String(c.name).trim(), position: String(c.position).trim(), votes: Number(c.votes) })),
+      };
+      await adminApi('saveManualResultsReport', { data });
+      setManualResultsForm(data);
+      setManualResultsSaved(true);
+      setManualResultsMsg({ type: 'success', text: 'Manual report saved separately. Live election votes and totals were not changed.' });
+      return true;
+    } catch (error) {
+      setManualResultsMsg({ type: 'error', text: error.message || 'Could not save the manual report.' });
+      return false;
+    } finally { setManualResultsBusy(false); }
+  };
+
+  const generateManualResultsReport = async () => {
+    const saved = manualResultsSaved || await saveManualResultsReport();
+    if (saved) setManualResultsGenerated(true);
+  };
+
   const sortedByVotes = [...candidates].sort((a, b) => (b.votes || 0) - (a.votes || 0));
   const unreadMessages = supportMessages.filter(m => m.status === 'unread').length;
   const activeVoters = voters.filter(v => v.hasVoted).length;
@@ -596,6 +708,7 @@ export default function AdminDashboard() {
     { key: 'activation', label: 'Activation', icon: '🔘' },
     { key: 'results', label: 'Election Results', icon: '📈' },
     { key: 'print-results', label: 'Print Results', icon: '🖨️' },
+    { key: 'manual-results', label: 'Manual Results Report', icon: '📝' },
     { key: 'messages', label: `Messages (${unreadMessages})`, icon: '✉️' },
     { key: 'super-admin', label: 'Super Admin', icon: '🛡️' },
   ];
@@ -979,7 +1092,7 @@ export default function AdminDashboard() {
           <button onClick={() => setSidebarOpen(false)} style={{ background: 'none', border: 'none', color: '#e6def2', fontSize: '24px', cursor: 'pointer', padding: 0 }}>×</button>
         </div>
         {sidebarItems.map(item => (
-          <div key={item.key} onClick={() => { setActiveView(item.key); setSidebarOpen(false); if (item.key === 'print-results') loadExistingResults(); }}
+          <div key={item.key} onClick={() => { setActiveView(item.key); setSidebarOpen(false); if (item.key === 'print-results') loadExistingResults(); if (item.key === 'manual-results') loadManualResultsReport(); }}
                style={{
                  display: 'flex', alignItems: 'center', gap: '12px', padding: '14px 16px',
                  marginBottom: '4px', borderRadius: '8px', cursor: 'pointer',
@@ -1450,6 +1563,68 @@ export default function AdminDashboard() {
                 </div>
                 <button onClick={() => window.print()} style={{ ...btnPrimary, marginTop: '16px' }}>🖨️ Print</button>
               </>
+            )}
+          </div>
+        )}
+
+        {/* ===================== MANUAL RESULTS REPORT VIEW ===================== */}
+        {activeView === 'manual-results' && (
+          <div>
+            <div style={cardStyle}>
+              <h2 style={{ color: '#341D61', margin: '0 0 8px' }}>📝 Manual Election Results Report</h2>
+              <p style={{ color: '#5b5663', lineHeight: 1.55, marginTop: 0 }}>Enter the final names, positions, vote totals, and turnout counts. This report is saved separately from the live election results and never changes candidate tallies.</p>
+              {manualResultsMsg.text && <div role="status" style={{ padding: 12, borderRadius: 8, marginBottom: 14, background: manualResultsMsg.type === 'error' ? '#fee2e2' : '#ecfdf3', color: manualResultsMsg.type === 'error' ? '#b91c1c' : '#166534', fontWeight: 700 }}>{manualResultsMsg.text}</div>}
+              <section style={{ border: '1px solid #e5e1ec', borderRadius: 10, padding: 14, background: '#fcfbfe', marginBottom: 16 }}>
+                <h3 style={{ color: '#341D61', margin: '0 0 6px' }}>Paste your results list</h3>
+                <p style={{ color: '#655d70', fontSize: 13, margin: '0 0 10px' }}>Paste the list with a bold position heading, candidate name, and <code>Votes=number</code> for each of the 13 entries. You can also include lines such as <code>Eligible voters: 400</code>, <code>Voters who voted: 350</code>, and <code>Voters who did not vote: 50</code>.</p>
+                <textarea value={manualResultsPaste} onChange={e => setManualResultsPaste(e.target.value)} rows={12} placeholder={'*President;*\nCandidate Name\nVotes=185\n\n…paste all 13 entries'} style={{ ...inputStyle, minHeight: 210, resize: 'vertical', fontFamily: 'monospace' }} />
+                <button onClick={parsePastedManualResults} style={btnPrimary}>Use pasted list</button>
+              </section>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 12 }}>
+                <label>Report title<input value={manualResultsForm.title} onChange={e => updateManualReport('title', e.target.value)} style={inputStyle} /></label>
+                <label>Election date(s)<input value={manualResultsForm.eventDate} onChange={e => updateManualReport('eventDate', e.target.value)} style={inputStyle} /></label>
+                <label>Academic year<input value={manualResultsForm.academicYear} onChange={e => updateManualReport('academicYear', e.target.value)} style={inputStyle} /></label>
+              </div>
+              <h3 style={{ color: '#341D61', margin: '16px 0 8px' }}>Voter participation</h3>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 12 }}>
+                <label>Eligible voters<input type="number" min="0" step="1" value={manualResultsForm.eligibleVoters} onChange={e => updateManualReport('eligibleVoters', e.target.value)} style={inputStyle} /></label>
+                <label>Voters who voted<input type="number" min="0" step="1" value={manualResultsForm.votersVoted} onChange={e => updateManualReport('votersVoted', e.target.value)} style={inputStyle} /></label>
+                <label>Voters who did not vote<input type="number" min="0" step="1" value={manualResultsForm.votersNotVoted} onChange={e => updateManualReport('votersNotVoted', e.target.value)} style={inputStyle} /></label>
+              </div>
+              <h3 style={{ color: '#341D61', margin: '16px 0 8px' }}>Candidates and positions ({manualResultsForm.candidates.length})</h3>
+              <p style={{ color: '#655d70', fontSize: 13 }}>The starting entries follow your pasted list and scores. Edit any name, position, or vote count before saving.</p>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', minWidth: 720, borderCollapse: 'collapse' }}>
+                  <thead><tr style={{ background: '#341D61', color: 'white' }}><th style={{ padding: 9 }}>No.</th><th style={{ padding: 9, textAlign: 'left' }}>Candidate name</th><th style={{ padding: 9, textAlign: 'left' }}>Position</th><th style={{ padding: 9 }}>Votes Cast</th></tr></thead>
+                  <tbody>{manualResultsForm.candidates.map((candidate, index) => <tr key={index} style={{ background: index % 2 ? '#fff' : '#f8f6fb' }}>
+                    <td style={{ border: '1px solid #e4dfeb', padding: 7, textAlign: 'center' }}>{index + 1}</td>
+                    <td style={{ border: '1px solid #e4dfeb', padding: 6 }}><input aria-label={`Candidate ${index + 1} name`} value={candidate.name} onChange={e => updateManualCandidate(index, 'name', e.target.value)} style={{ ...inputStyle, marginBottom: 0 }} /></td>
+                    <td style={{ border: '1px solid #e4dfeb', padding: 6 }}><input aria-label={`Candidate ${index + 1} position`} value={candidate.position} onChange={e => updateManualCandidate(index, 'position', e.target.value)} style={{ ...inputStyle, marginBottom: 0 }} /></td>
+                    <td style={{ border: '1px solid #e4dfeb', padding: 6 }}><input aria-label={`Candidate ${index + 1} votes`} type="number" min="0" step="1" value={candidate.votes} onChange={e => updateManualCandidate(index, 'votes', e.target.value)} style={{ ...inputStyle, marginBottom: 0, maxWidth: 110 }} /></td>
+                  </tr>)}</tbody>
+                </table>
+              </div>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 18 }}>
+                <button onClick={saveManualResultsReport} disabled={manualResultsBusy} style={{ ...btnPrimary, opacity: manualResultsBusy ? 0.6 : 1 }}>{manualResultsBusy ? 'Saving…' : 'Save report'}</button>
+                <button onClick={generateManualResultsReport} disabled={manualResultsBusy} style={{ ...btnPrimary, background: '#16834a', opacity: manualResultsBusy ? 0.6 : 1 }}>Generate Results</button>
+                {manualResultsGenerated && <button onClick={() => window.print()} style={{ ...btnPrimary, background: '#50347B' }}>Print / Download PDF</button>}
+              </div>
+              <p style={{ color: '#6b6472', fontSize: 12, marginBottom: 0 }}>To generate the report, all 13 entries and all three turnout counts are required. Voted + did not vote must equal eligible voters.</p>
+            </div>
+            {manualResultsGenerated && (
+              <div id="manualPrintableResults" style={{ background: '#341D61', padding: 22, borderRadius: 12 }}>
+                <style>{`@media print { body * { visibility: hidden !important; } #manualPrintableResults, #manualPrintableResults * { visibility: visible !important; } #manualPrintableResults { position: absolute; left: 0; top: 0; width: 100%; margin: 0; padding: 0 !important; } @page { size: A4 portrait; margin: 12mm; } }`}</style>
+                <div style={{ maxWidth: 900, margin: '0 auto', background: '#fff', padding: '36px 32px', borderRadius: 8, color: '#272333', fontFamily: 'Arial,sans-serif' }}>
+                  <div style={{ textAlign: 'center', marginBottom: 16 }}><img src="/logo.png" alt="SMCOAA" style={{ width: 74, height: 74, objectFit: 'contain', borderRadius: '50%' }} onError={e => { e.currentTarget.style.display = 'none'; }} /><div style={{ fontSize: 13, fontWeight: 700, color: '#5b5365', letterSpacing: 1, marginTop: 6 }}>ST. MICHAEL’S COLLEGE, OLEH ALUMNI ASSOCIATION</div><h1 style={{ margin: '10px 0 4px', color: '#341D61', fontSize: 25, textTransform: 'uppercase' }}>{manualResultsForm.title}</h1><div style={{ color: '#655d70' }}>Election held {manualResultsForm.eventDate} · Academic Year {manualResultsForm.academicYear}</div></div>
+                  <hr style={{ border: 0, borderTop: '2px solid #341D61', margin: '18px 0' }} />
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 10, margin: '16px 0 22px' }}>
+                    {[['Eligible voters', manualResultsForm.eligibleVoters], ['Voters who voted', manualResultsForm.votersVoted], ['Did not vote', manualResultsForm.votersNotVoted]].map(([label, value]) => <div key={label} style={{ border: '1px solid #ddd6e8', borderRadius: 8, padding: 12, textAlign: 'center', background: '#f8f6fb' }}><div style={{ color: '#655d70', fontSize: 12 }}>{label}</div><strong style={{ color: '#341D61', fontSize: 23 }}>{value}</strong></div>)}
+                  </div>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}><thead><tr style={{ background: '#341D61', color: '#fff' }}><th style={{ padding: 9 }}>S/N</th><th style={{ padding: 9, textAlign: 'left' }}>Candidate</th><th style={{ padding: 9, textAlign: 'left' }}>Position</th><th style={{ padding: 9 }}>Votes Cast</th></tr></thead><tbody>{manualResultsForm.candidates.map((candidate, index) => <tr key={index} style={{ background: index % 2 ? '#fff' : '#f7f5fa' }}><td style={{ border: '1px solid #ddd', padding: 8, textAlign: 'center' }}>{index + 1}</td><td style={{ border: '1px solid #ddd', padding: 8, fontWeight: 700, color: '#341D61' }}>{candidate.name}</td><td style={{ border: '1px solid #ddd', padding: 8 }}>{candidate.position}</td><td style={{ border: '1px solid #ddd', padding: 8, textAlign: 'center', fontWeight: 700 }}>{candidate.votes}</td></tr>)}</tbody></table>
+                  <p style={{ color: '#6b6472', fontSize: 11, marginTop: 18 }}>Prepared from manually entered election results. Report generated {new Date().toLocaleDateString('en-NG')}.</p>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 48, marginTop: 48, color: '#555', fontSize: 12, textAlign: 'center' }}><div style={{ borderTop: '1px solid #777', paddingTop: 8 }}>Chairman</div><div style={{ borderTop: '1px solid #777', paddingTop: 8 }}>Electoral Officer</div></div>
+                </div>
+              </div>
             )}
           </div>
         )}
