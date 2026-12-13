@@ -213,7 +213,7 @@ async function handler(req, res) {
       }
       case 'activateSupplementalVoteMode': {
         try {
-          const result = await activateSupplementalVoteMode(db);
+          const result = await activateSupplementalVoteMode(db, { confirmStaleNoVote: payload.confirmStaleNoVote === true });
           await writeAudit({ db, actor: 'admin', action: 'SUPPLEMENTAL_VOTING_ACTIVATED', details: result });
           return res.json({ success: true, ...result });
         } catch (error) {

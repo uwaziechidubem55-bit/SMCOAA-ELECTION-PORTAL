@@ -41,12 +41,27 @@ test('enabling supplement mode excludes old ballots from totals, archives them, 
   assert.equal((await db.doc('settings/supplementVoteMode').get()).data().active, true);
 });
 
-test('supplement activation fails closed if a prior ballot cannot be subtracted exactly', async () => {
+test('activation clears a no-selection voted flag as a stale status after explicit admin confirmation', async () => {
+  const db = getFakeFirestore();
+  db.reset();
+  db.seed('members/1', { name: 'Ada Obi', phoneNumber: '08000000001', hasVoted: true, votedCandidateIds: [], votedAt: 'legacy-flag' });
+  db.seed('candidates/c1', { name: 'One', votes: 4 });
+  await importSupplementalRoster(db, csv());
+  const result = await activateSupplementalVoteMode(db, { confirmStaleNoVote: true });
+  const member = (await db.doc('members/1').get()).data();
+  assert.equal(result.staleFlagsCleared, 1);
+  assert.equal(member.hasVoted, false);
+  assert.match(member.supplementStaleVoteFlagCorrection.reason, /no candidate selections were saved/i);
+  assert.equal((await db.doc('candidates/c1').get()).data().votes, 4);
+  assert.equal((await db.doc('settings/supplementVoteMode').get()).data().active, true);
+});
+
+test('activation does not clear no-selection vote flags without explicit administrator confirmation', async () => {
   const db = getFakeFirestore();
   db.reset();
   db.seed('members/1', { name: 'Ada Obi', phoneNumber: '08000000001', hasVoted: true, votedCandidateIds: [] });
   await importSupplementalRoster(db, csv());
-  await assert.rejects(() => activateSupplementalVoteMode(db), /no saved candidate selections/i);
+  await assert.rejects(() => activateSupplementalVoteMode(db), /confirm that records with no saved selections should be cleared/i);
   assert.equal((await db.doc('members/1').get()).data().hasVoted, true);
   assert.equal((await db.doc('settings/supplementVoteMode').get()).exists, false);
 });

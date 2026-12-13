@@ -100,8 +100,12 @@ export async function previewSupplementalRoster(db, csvText) {
   const rows = parseCsv(csvText);
   const snap = await db.collection('members').get();
   const plans = identify(rows, snap.docs.map(docData));
-  const priorVoted = plans.filter(p => p.existingId && snap.docs.find(d => d.id === p.existingId)?.data()?.hasVoted).length;
-  return { total: plans.length, toCreate: plans.filter(p => p.create).length, linkedExisting: plans.filter(p => !p.create).length, priorVoted, supplementNumbers: plans.map(p => p.supplementNo) };
+  const priorVotedPlans = plans.filter(p => p.existingId && snap.docs.find(d => d.id === p.existingId)?.data()?.hasVoted);
+  const priorWithoutSelections = priorVotedPlans.filter(p => {
+    const data = snap.docs.find(d => d.id === p.existingId)?.data() || {};
+    return !Array.isArray(data.votedCandidateIds) || data.votedCandidateIds.length === 0;
+  }).length;
+  return { total: plans.length, toCreate: plans.filter(p => p.create).length, linkedExisting: plans.filter(p => !p.create).length, priorVoted: priorVotedPlans.length, priorWithoutSelections, supplementNumbers: plans.map(p => p.supplementNo) };
 }
 
 export async function importSupplementalRoster(db, csvText) {
@@ -137,13 +141,17 @@ export async function importSupplementalRoster(db, csvText) {
   return { total: plans.length, created, linked, groupId: SUPPLEMENT_GROUP_ID };
 }
 
-export async function activateSupplementalVoteMode(db) {
+export async function activateSupplementalVoteMode(db, { confirmStaleNoVote = false } = {}) {
   const settingRef = db.doc('settings/supplementVoteMode');
   const memberSnap = await db.collection('members').where('supplementGroup', '==', SUPPLEMENT_GROUP_ID).get();
   if (!memberSnap.size) throw new Error('Import the supplemental voter CSV before enabling this mode.');
   let excludedBallots = 0;
   let removedSelectionCount = 0;
+  let staleFlagsCleared = 0;
   await db.runTransaction(async (tx) => {
+    excludedBallots = 0;
+    removedSelectionCount = 0;
+    staleFlagsCleared = 0;
     const settingSnap = await tx.get(settingRef);
     const setting = settingSnap.exists ? settingSnap.data() || {} : {};
     if (setting.roundStarted) throw new Error('Supplemental voting has already been opened once; it cannot be reset or re-enabled.');
@@ -152,16 +160,28 @@ export async function activateSupplementalVoteMode(db) {
     for (const ref of memberRefs) freshMembers.push(await tx.get(ref));
     const deductions = new Map();
     const history = new Map();
+    const staleFlagMembers = new Set();
     for (const snap of freshMembers) {
       if (!snap.exists) throw new Error('A supplemental voter record changed during activation. No votes were changed.');
       const m = snap.data() || {};
       if (!m.hasVoted) continue;
       const oldIds = Array.isArray(m.votedCandidateIds) ? [...new Set(m.votedCandidateIds.filter(x => typeof x === 'string' && x))] : [];
-      if (!oldIds.length) throw new Error(`Cannot safely exclude a prior ballot for ${m.supplementDisplayName || m.name}: no saved candidate selections were found.`);
+      if (!oldIds.length) {
+        // No candidate selections are recorded for this member, so there are no
+        // attributable candidate totals to subtract. With explicit admin
+        // confirmation, clear the voted flag and allow a fresh supplemental ballot;
+        // retain an audit note that this record had no saved selections.
+        staleFlagMembers.add(snap.id);
+        staleFlagsCleared += 1;
+        continue;
+      }
       history.set(snap.id, { candidateIds: oldIds, votedAt: m.votedAt || null });
       excludedBallots += 1;
       removedSelectionCount += oldIds.length;
       for (const id of oldIds) deductions.set(id, (deductions.get(id) || 0) + 1);
+    }
+    if (staleFlagMembers.size > 0 && !confirmStaleNoVote) {
+      throw new Error('One or more members are marked voted but have no saved candidate selections. Confirm that records with no saved selections should be cleared and allowed to submit a fresh supplemental ballot. No candidate totals will be changed for those records.');
     }
     const candidateRefs = [...deductions.keys()].map(id => db.doc(`candidates/${id}`));
     const candidateSnaps = [];
@@ -178,17 +198,19 @@ export async function activateSupplementalVoteMode(db) {
     }
     for (const voterSnap of freshMembers) {
       const prior = history.get(voterSnap.id);
-      if (!prior) continue;
+      const staleFlag = staleFlagMembers.has(voterSnap.id);
+      if (!prior && !staleFlag) continue;
       tx.update(db.doc(`members/${voterSnap.id}`), {
-        supplementExcludedPortalBallot: { ...prior, excludedAt: now },
+        ...(prior ? { supplementExcludedPortalBallot: { ...prior, excludedAt: now } } : {}),
+        ...(staleFlag ? { supplementStaleVoteFlagCorrection: { oldVotedAt: (voterSnap.data() || {}).votedAt || null, correctedAt: now, reason: 'No candidate selections were saved; no attributable candidate totals were subtracted before allowing a fresh supplemental ballot.' } } : {}),
         hasVoted: false,
         votedCandidateIds: [],
         votedAt: null,
       });
     }
-    tx.set(settingRef, { active: true, groupId: SUPPLEMENT_GROUP_ID, roundStarted: true, enabledAt: now, memberCount: memberSnap.size });
+    tx.set(settingRef, { active: true, groupId: SUPPLEMENT_GROUP_ID, roundStarted: true, enabledAt: now, memberCount: memberSnap.size, excludedBallots, removedSelectionCount, staleFlagsCleared });
   });
-  return { active: true, memberCount: memberSnap.size, excludedBallots, removedSelectionCount };
+  return { active: true, memberCount: memberSnap.size, excludedBallots, removedSelectionCount, staleFlagsCleared };
 }
 
 export async function deactivateSupplementalVoteMode(db) {

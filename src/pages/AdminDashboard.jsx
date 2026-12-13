@@ -523,7 +523,7 @@ export default function AdminDashboard() {
       const text = await file.text();
       const result = await adminApi('previewSupplementalImport', { csvText: text });
       setSupplementCsv(text); setSupplementPreview(result.preview);
-      setSupplementMessage({ type: 'success', text: `Validated ${result.preview.total} unique supplemental voters; ${result.preview.linkedExisting} will link to existing records, ${result.preview.toCreate} are new, and ${result.preview.priorVoted} have an existing portal vote that will be removed from totals when the mode is activated.` });
+      setSupplementMessage({ type: 'success', text: `Validated ${result.preview.total} unique supplemental voters; ${result.preview.linkedExisting} will link to existing records, ${result.preview.toCreate} are new. ${result.preview.priorVoted} are marked voted; ${result.preview.priorWithoutSelections} lack saved candidate selections and will have their voted flags cleared so they can submit a fresh ballot (no candidate totals will be changed for them).` });
     } catch (error) { setSupplementMessage({ type: 'error', text: error.message || 'Supplemental CSV validation failed.' }); }
   };
 
@@ -543,12 +543,12 @@ export default function AdminDashboard() {
   };
 
   const activateSupplementMode = async () => {
-    if (!window.confirm('Enable voting for ONLY the supplemental list? Any previous portal ballots belonging to these voters will be preserved in their history but immediately removed from candidate totals. The original 300-row CSV will not be changed. This cannot be reset once started.')) return;
+    if (!window.confirm('Enable voting for ONLY the supplemental list? Saved prior portal ballots with candidate selections will be archived and removed from candidate totals. For records marked voted but with no saved candidate selections, clear the voted flag and allow a fresh ballot; no candidate totals will change for those records. The original register CSV will not be changed. This action cannot be reset once started.')) return;
     setSupplementBusy(true); setSupplementMessage({ type: '', text: '' });
     try {
-      const result = await adminApi('activateSupplementalVoteMode');
+      const result = await adminApi('activateSupplementalVoteMode', { confirmStaleNoVote: true });
       setSupplementMode(current => ({ ...current, ...result, active: true, roundStarted: true }));
-      setSupplementMessage({ type: 'success', text: `Supplement-only voting is active for ${result.memberCount} people. ${result.excludedBallots} previous portal ballots (${result.removedSelectionCount} candidate selections) were archived and removed from totals.` });
+      setSupplementMessage({ type: 'success', text: `Supplement-only voting is active for ${result.memberCount} people. ${result.excludedBallots} saved portal ballots (${result.removedSelectionCount} selections) were removed from totals; ${result.staleFlagsCleared} no-selection flags were cleared under your confirmation.` });
     } catch (error) { setSupplementMessage({ type: 'error', text: error.message || 'Could not activate supplemental voting. No ballot totals were changed.' }); }
     finally { setSupplementBusy(false); }
   };
@@ -1145,7 +1145,7 @@ export default function AdminDashboard() {
               <a href={`data:text/csv;charset=utf-8,${encodeURIComponent('Supplement No,Member Name,Phone Number,Existing Register S/N,Existing Register Name,Existing Register Phone\n301,Example Voter,08000000001,,,\n')}`} download="SMCOAA-supplemental-voters-template.csv" style={{ color: '#341D61', fontWeight: 700 }}>Download supplemental CSV template</a>
               <label htmlFor="supplement-voters-csv" style={{ display: 'block', margin: '12px 0 6px', fontWeight: 700, color: '#332b3e' }}>Choose supplemental CSV</label>
               <input id="supplement-voters-csv" type="file" accept=".csv,text/csv" disabled={supplementBusy} onChange={e => previewSupplementCsv(e.target.files?.[0])} />
-              {supplementPreview && <p style={{ color: '#332b3e', margin: '10px 0' }}>Preview: {supplementPreview.total} people; {supplementPreview.linkedExisting} linked to existing records; {supplementPreview.toCreate} new records; {supplementPreview.priorVoted} previous portal ballots will be excluded when activated.</p>}
+              {supplementPreview && <p style={{ color: '#332b3e', margin: '10px 0' }}>Preview: {supplementPreview.total} people; {supplementPreview.linkedExisting} linked to existing records; {supplementPreview.toCreate} new records; {supplementPreview.priorVoted} marked voted, including {supplementPreview.priorWithoutSelections} without saved candidate selections.</p>}
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
                 <button onClick={importSupplementCsv} disabled={supplementBusy || !supplementPreview} style={{ ...btnPrimary, opacity: supplementBusy || !supplementPreview ? 0.55 : 1 }}>{supplementBusy ? 'Working…' : 'Import separate supplement list'}</button>
                 {!supplementMode.active && !supplementMode.roundStarted && supplementMode.memberCount > 0 && <button onClick={activateSupplementMode} disabled={supplementBusy} style={{ ...btnDanger, opacity: supplementBusy ? 0.55 : 1 }}>{supplementBusy ? 'Working…' : `Enable supplement-only voting (${supplementMode.memberCount})`}</button>}
