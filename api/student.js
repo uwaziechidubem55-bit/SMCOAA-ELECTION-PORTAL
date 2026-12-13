@@ -43,7 +43,7 @@ async function login(req, res) {
   }
   const record = matches[0];
   const member = record.data() || {};
-  if (!isEligibleMember(member) || normalisePhone(member.phoneNumber) !== credentials.phone) {
+  if (!isEligibleMember(member) || (normalisePhone(member.phoneNumber) !== credentials.phone && normalisePhone(member.supplementLoginPhone) !== credentials.phone)) {
     await writeAudit({ db, actor: record.id, action: 'VOTER_LOGIN_FAILED', details: { reason: 'inactive' } });
     return res.status(403).json({ success: false, code: 'VOTER_NOT_ACTIVE', message: 'This phone number is not active for voting. Please contact the Election Officer.' });
   }

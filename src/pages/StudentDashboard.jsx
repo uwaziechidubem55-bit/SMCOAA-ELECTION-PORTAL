@@ -40,7 +40,7 @@ export default function StudentDashboard() {
     const loadData = async () => {
       try {
         const savedStudent = JSON.parse(localStorage.getItem('smcoaa_voterSession') || 'null');
-        if (!savedStudent || !savedStudent.sn || !savedStudent.accessToken) {
+        if (!savedStudent || !savedStudent.name || !savedStudent.accessToken) {
           setError('No valid voter session. Please sign in.');
           setLoading(false);
           return;

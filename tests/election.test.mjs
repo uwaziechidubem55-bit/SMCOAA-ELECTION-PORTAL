@@ -444,6 +444,16 @@ test('voter login accepts only the registered phone and records no phone in resp
   assert.deepEqual(audit.details, { sn: 1 });
 });
 
+test('voter login accepts a supplemental login phone alias for its linked member', async () => {
+  seedPeople();
+  await db.doc('members/1').set({ supplementLoginPhone: '07099998888' }, { merge: true });
+  const response = await student('login', { phoneNumber: '07099998888' });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.member.name, 'Ada Obi');
+  assert.equal(response.body.member.hasVoted, false);
+  assert.equal(JSON.stringify(response.body).includes('07099998888'), false);
+});
+
 test('voter login has a global per-IP ceiling even when an attacker rotates set names', async () => {
   db.reset();
   let last;
