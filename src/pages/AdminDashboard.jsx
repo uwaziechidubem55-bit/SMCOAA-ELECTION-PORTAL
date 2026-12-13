@@ -670,7 +670,7 @@ export default function AdminDashboard() {
       setManualResultsMsg({ type: 'error', text: 'Enter the report title, election date, and academic year.' });
       return false;
     }
-    if (!Array.isArray(manualResultsForm.candidates) || manualResultsForm.candidates.length !== 13
+    if (!Array.isArray(manualResultsForm.candidates) || manualResultsForm.candidates.length < 1 || manualResultsForm.candidates.length > 13
       || manualResultsForm.candidates.some(c => !String(c.name || '').trim() || !String(c.position || '').trim() || String(c.votes ?? '').trim() === '' || !Number.isInteger(Number(c.votes)) || Number(c.votes) < 0)) {
       setManualResultsMsg({ type: 'error', text: 'Complete between 1 and 13 candidate names, positions, and non-negative whole-number vote totals.' });
       return false;
