@@ -110,13 +110,9 @@ export async function previewSupplementalRoster(db, csvText) {
 
 async function importSupplementalRosterDuringRound(db, rows, plans, docs, currentMode) {
   const settingRef = db.doc('settings/supplementVoteMode');
-  const incomingExistingIds = new Set(plans.map(p => p.existingId).filter(Boolean));
   const rowRefs = plans.map(p => ({ plan: p, ref: db.doc(`members/${p.existingId || `supplement_${p.supplementNo}`}`) }));
   const refsByPath = new Map(rowRefs.map(x => [x.ref.path, x.ref]));
-  for (const d of docs.filter(d => d.data.supplementGroup === SUPPLEMENT_GROUP_ID)) {
-    refsByPath.set(`members/${d.id}`, db.doc(`members/${d.id}`));
-  }
-  let created = 0, linked = 0, unchanged = 0, revoked = 0, excludedBallots = 0, removedSelectionCount = 0, staleFlagsCleared = 0;
+  let created = 0, linked = 0, unchanged = 0, excludedBallots = 0, removedSelectionCount = 0, staleFlagsCleared = 0;
   await db.runTransaction(async tx => {
     const settingSnap = await tx.get(settingRef);
     const setting = settingSnap.exists ? settingSnap.data() || {} : {};
@@ -127,7 +123,6 @@ async function importSupplementalRosterDuringRound(db, rows, plans, docs, curren
     const deductions = new Map();
     const links = [];
     const creates = [];
-    const omitted = [];
     for (const { plan, ref } of rowRefs) {
       const prior = freshData.get(ref.path);
       if (plan.existingId && !prior) throw new Error(`Existing register record for ${plan.name} changed; no roster changes were made.`);
@@ -155,12 +150,9 @@ async function importSupplementalRosterDuringRound(db, rows, plans, docs, curren
         }
       } else creates.push({ plan, ref });
     }
-    for (const [path, data] of freshData) {
-      if (!data || data.supplementGroup !== SUPPLEMENT_GROUP_ID || incomingExistingIds.has(path.slice('members/'.length))) continue;
-      const oldIds = Array.isArray(data.votedCandidateIds) ? data.votedCandidateIds.filter(x => typeof x === 'string' && x) : [];
-      if (oldIds.length) throw new Error(`Cannot remove ${data.supplementDisplayName || data.name} from the active-round roster: a saved ballot exists. Reconcile that ballot and candidate totals first; no roster changes were made.`);
-      omitted.push({ ref: db.doc(path), data });
-    }
+    // During an already-started round, imports are strictly additive: records
+    // omitted from this CSV are never revoked or reset, so existing voters and
+    // their current-round ballots remain untouched.
     const candidateIds = [...deductions.keys()];
     const candidateSnaps = [];
     for (const id of candidateIds) candidateSnaps.push(await tx.get(db.doc(`candidates/${id}`)));
@@ -175,14 +167,6 @@ async function importSupplementalRosterDuringRound(db, rows, plans, docs, curren
       const id = candidateIds[i];
       const total = Math.max(0, Number(candidateSnaps[i].data()?.votes) || 0);
       tx.update(db.doc(`candidates/${id}`), { votes: total - deductions.get(id) });
-    }
-    for (const { ref, data } of omitted) {
-      tx.set(ref, {
-        supplementGroup: null, supplementNo: null, supplementLoginPhone: null,
-        hasVoted: false, votedCandidateIds: [], votedAt: null,
-        supplementRosterRevocation: { revokedAt: now, reason: 'Omitted from the replacement supplemental roster; no candidate selections were saved.', previousSupplementNo: data.supplementNo ?? null },
-      }, { merge: true });
-      revoked += 1;
     }
     for (const { plan, ref, prior, candidateIds: oldIds } of links) {
       tx.set(ref, {
@@ -205,7 +189,7 @@ async function importSupplementalRosterDuringRound(db, rows, plans, docs, curren
       created += 1;
     }
   });
-  return { total: plans.length, created, linked, unchanged, revoked, excludedBallots, removedSelectionCount, staleFlagsCleared, groupId: SUPPLEMENT_GROUP_ID };
+  return { total: plans.length, created, linked, unchanged, excludedBallots, removedSelectionCount, staleFlagsCleared, groupId: SUPPLEMENT_GROUP_ID };
 }
 
 export async function importSupplementalRoster(db, csvText) {

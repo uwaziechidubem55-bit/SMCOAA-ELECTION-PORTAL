@@ -530,7 +530,7 @@ export default function AdminDashboard() {
   const importSupplementCsv = async () => {
     if (!supplementCsv || !supplementPreview || supplementBusy) return;
     const importPrompt = supplementMode.roundStarted
-      ? `Update the existing supplemental round from this ${supplementPreview.total}-row CSV? Existing listed supplemental voters keep their current ballots. Omitted records with saved candidate selections will block the import. Newly linked original-register members’ saved prior ballots will be archived and removed from candidate totals before they can vote again. The mode must remain stopped while importing.`
+      ? `Append ${supplementPreview.total} voter(s) to the stopped supplemental round? Existing supplemental voters and their current-round ballots will not be changed, even if they are omitted from this CSV. If a newly linked original-register member has a saved prior ballot, only that member’s selections will be archived and removed from candidate totals before allowing a fresh ballot. The mode must remain stopped while importing.`
       : `Import ${supplementPreview.total} supplemental people as a separate access list? The original register fields and all existing ballots will remain unchanged until the special mode is activated.`;
     if (!window.confirm(importPrompt)) return;
     setSupplementBusy(true); setSupplementMessage({ type: '', text: '' });
@@ -538,7 +538,7 @@ export default function AdminDashboard() {
       const result = await adminApi('importSupplementalVoters', { csvText: supplementCsv });
       setSupplementMode(current => ({ ...current, groupId: result.groupId }));
       setSupplementMessage({ type: 'success', text: result.unchanged !== undefined
-        ? `Supplement list updated: ${result.created} new records added; ${result.linked} original-register members linked; ${result.unchanged} existing supplemental voters kept; ${result.revoked || 0} omitted voter records removed. ${result.excludedBallots || 0} linked prior ballots archived and ${result.removedSelectionCount || 0} selections removed from totals; ${result.staleFlagsCleared || 0} no-selection flags cleared.`
+        ? `Supplement list updated: ${result.created} new records added; ${result.linked} original-register members linked; ${result.unchanged} existing supplemental records unchanged. ${result.excludedBallots || 0} linked prior ballots archived and ${result.removedSelectionCount || 0} of their selections removed from totals; ${result.staleFlagsCleared || 0} no-selection flags cleared. Existing voters were not reset.`
         : `Supplement list saved: ${result.total} records (${result.linked} linked to existing members, ${result.created} new). Original register CSV was not overwritten.` });
       setSupplementCsv(''); setSupplementPreview(null);
       const input = document.getElementById('supplement-voters-csv'); if (input) input.value = '';

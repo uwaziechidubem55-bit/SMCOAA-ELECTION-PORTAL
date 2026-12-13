@@ -90,23 +90,26 @@ test('a stopped supplemental round can append new voters without changing existi
   assert.equal((await db.doc('candidates/c1').get()).data().votes, 4);
 });
 
-test('replacement list during a stopped round revokes omitted no-ballot records and adds new voters safely', async () => {
+test('a one-person stopped-round import adds only that voter and leaves existing voters and ballots untouched', async () => {
   const db = getFakeFirestore();
   db.reset();
   db.seed('members/1', { sn: 1, name: 'Ada Obi', phoneNumber: '08000000001', hasVoted: false });
-  const originalRoster = `${csv()}302,Bea Remove,08022223333,,,\n`;
+  const originalRoster = `${csv()}302,Bea Keep,08022223333,,,\n`;
   await importSupplementalRoster(db, originalRoster);
   await activateSupplementalVoteMode(db);
+  await db.doc('members/supplement_302').set({ hasVoted: true, votedCandidateIds: ['c1'] }, { merge: true });
+  db.seed('candidates/c1', { votes: 5 });
   await deactivateSupplementalVoteMode(db);
-  const replacement = `${csv()}303,Cal New,08033334444,,,\n`;
-  const result = await importSupplementalRoster(db, replacement);
+  const onePersonCsv = 'Supplement No,Member Name,Phone Number,Existing Register S/N,Existing Register Name,Existing Register Phone\n303,Cal New,08033334444,,,\n';
+  const result = await importSupplementalRoster(db, onePersonCsv);
   assert.equal(result.created, 1);
-  assert.equal(result.revoked, 1);
-  const removed = (await db.doc('members/supplement_302').get()).data();
-  assert.equal(removed.supplementGroup, null);
-  assert.equal(removed.supplementLoginPhone, null);
-  assert.equal(removed.supplementRosterRevocation.previousSupplementNo, 302);
+  assert.equal(result.revoked, undefined);
   assert.equal((await db.doc('members/supplement_303').get()).data().supplementGroup, SUPPLEMENT_GROUP_ID);
+  const kept = (await db.doc('members/supplement_302').get()).data();
+  assert.equal(kept.supplementGroup, SUPPLEMENT_GROUP_ID);
+  assert.equal(kept.hasVoted, true);
+  assert.deepEqual(kept.votedCandidateIds, ['c1']);
+  assert.equal((await db.doc('candidates/c1').get()).data().votes, 5);
 });
 
 test('stopped-round roster import can link an unvoted original-register member without changing totals', async () => {
@@ -147,20 +150,6 @@ test('linking a previously voted register member archives the ballot, subtracts 
   assert.deepEqual(linked.votedCandidateIds, []);
   assert.deepEqual(linked.supplementExcludedPortalBallot.candidateIds, ['c1']);
   assert.equal((await db.doc('candidates/c1').get()).data().votes, 3);
-});
-
-test('replacement import fails closed if an omitted voter has saved candidate selections', async () => {
-  const db = getFakeFirestore();
-  db.reset();
-  db.seed('members/1', { sn: 1, name: 'Ada Obi', phoneNumber: '08000000001', hasVoted: false });
-  const originalRoster = `${csv()}302,Bea Remove,08022223333,,,\n`;
-  await importSupplementalRoster(db, originalRoster);
-  await activateSupplementalVoteMode(db);
-  await deactivateSupplementalVoteMode(db);
-  await db.doc('members/supplement_302').set({ hasVoted: true, votedCandidateIds: ['c1'] }, { merge: true });
-  const replacement = csv();
-  await assert.rejects(() => importSupplementalRoster(db, replacement), /saved ballot exists.*no roster changes/i);
-  assert.equal((await db.doc('members/supplement_302').get()).data().supplementGroup, SUPPLEMENT_GROUP_ID);
 });
 
 test('supplement CSV rejects duplicate phone numbers', async () => {
